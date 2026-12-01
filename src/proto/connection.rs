@@ -91,6 +91,9 @@ where
             PeerPrefaceState::ReceivedSettings
         };
 
+        let span = trace_span!(parent: None, "conn", "{}", role.as_str());
+        span.follows_from(tracing::Span::current());
+
         Connection {
             state: ConnectionState::Open,
             settings_handler,
@@ -99,7 +102,7 @@ where
             goaway_handler: GoAway::new(),
             codec,
             role: role.clone(),
-            span: trace_span!("conn", "{}", role.as_str()),
+            span,
             is_spa,
             streams: Streams::new(role.clone(), config),
             error: None,
