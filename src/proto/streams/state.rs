@@ -136,6 +136,19 @@ impl State {
         Ok(())
     }
 
+    /// Returns true if the send-half can send interim 1xx headers before
+    /// initial response headers are sent.
+    pub fn can_send_informational(&self) -> bool {
+        matches!(
+            self.inner,
+            Idle | Open {
+                local: AwaitingHeaders,
+                ..
+            } | HalfClosedRemote(AwaitingHeaders)
+                | ReservedLocal
+        )
+    }
+
     /// Opens the receive-half of the stream when a HEADERS frame is received.
     ///
     /// Returns true if this transitions the state to Open.

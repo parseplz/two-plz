@@ -118,6 +118,7 @@ pub(super) enum Event {
     Headers(PollMessage),
     Data(Bytes),
     Trailers(HeaderMap),
+    InformationalHeaders(PollMessage),
 }
 
 impl Recv {
@@ -367,6 +368,22 @@ impl Recv {
             if is_eos {
                 self.move_from_pending_complete(stream, &role);
             }
+        } else {
+            // This is an informational response (1xx status code)
+            let message = counts
+                .role()
+                .convert_poll_message(pseudo, fields, stream_id)?;
+
+            trace!(
+                "Received informational response: stream_id={:?}",
+                stream_id
+            );
+
+            stream.pending_recv.push_back(
+                &mut self.buffer,
+                Event::InformationalHeaders(message),
+            );
+            stream.notify_recv();
         }
 
         Ok(())
@@ -913,6 +930,33 @@ impl Recv {
         }
     }
 
+    /// Called by the client to get informational responses (1xx status codes)
+    pub fn poll_informational(
+        &mut self,
+        cx: &Context,
+        stream: &mut Ptr,
+    ) -> Poll<Option<Result<Response, ProtoError>>> {
+        if let Some(event) = stream.pending_recv.pop_front(&mut self.buffer) {
+            match event {
+                Event::InformationalHeaders(PollMessage::Client(response)) => {
+                    return Poll::Ready(Some(Ok(response)));
+                }
+                other => {
+                    stream
+                        .pending_recv
+                        .push_front(&mut self.buffer, other);
+                }
+            }
+        }
+
+        if stream.state.ensure_recv_open()? {
+            stream.recv_task = Some(cx.waker().clone());
+            Poll::Pending
+        } else {
+            Poll::Ready(None)
+        }
+    }
+
     pub(crate) fn take_partial_response(
         &mut self,
         stream: &mut Ptr<'_>,
@@ -925,13 +969,21 @@ fn take_response(
     stream: &mut Ptr,
     buffer: &mut Buffer<Event>,
 ) -> Result<Response, PartialResponse> {
-    let mut response = match stream.pending_recv.pop_front(buffer) {
-        Some(Event::Headers(PollMessage::Client(response))) => response,
-        Some(_) => {
-            unreachable!("client stream queue must start with Headers")
-        }
-        None => {
-            return Err(PartialResponse::empty_queue(stream.id));
+    let mut response = loop {
+        match stream.pending_recv.pop_front(buffer) {
+            Some(Event::Headers(PollMessage::Client(response))) => {
+                break response;
+            }
+            Some(Event::InformationalHeaders(_)) => {
+                trace!("skipping informational response in take_response");
+                continue;
+            }
+            Some(_) => {
+                unreachable!("client stream queue must start with Headers")
+            }
+            None => {
+                return Err(PartialResponse::empty_queue(stream.id));
+            }
         }
     };
     process_remaining_frames(&mut response, stream, buffer);
@@ -966,6 +1018,9 @@ fn process_remaining_frames<T>(
             }
             Event::Trailers(header_map) => {
                 message.set_trailers(header_map);
+            }
+            Event::InformationalHeaders(_) => {
+                unreachable!("informational headers before final headers")
             }
         }
     }

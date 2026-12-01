@@ -1,5 +1,6 @@
 use crate::codec::UserError;
 use crate::error::{OpError, Reason};
+use crate::message::IntoPseudo;
 use crate::spa::Mode;
 use crate::{
     Codec, Connection,
@@ -180,6 +181,41 @@ pub struct SendResponse {
 }
 
 impl SendResponse {
+    /// Send an interim informational response (1xx status codes).
+    ///
+    /// This method can be called multiple times before calling
+    /// `send_response()` to send the final response. Only 1xx status codes
+    /// without a body or trailers are allowed.
+    pub fn send_informational(
+        &mut self,
+        response: Response,
+    ) -> Result<(), UserError> {
+        let stream_id = self.inner.stream_id();
+        let status = *response.status();
+
+        tracing::trace!(
+            "send_informational called with status: {} on stream: {:?}",
+            status,
+            stream_id
+        );
+
+        if !status.is_informational() {
+            return Err(UserError::InvalidInformationalStatusCode);
+        }
+
+        if response.body_as_ref().is_some() || response.trailers().is_some() {
+            return Err(UserError::UnexpectedFrameType);
+        }
+
+        let (info_line, headers) = response.into_message_head();
+        let frame = crate::frame::Headers::new(
+            stream_id,
+            info_line.into_pseudo(),
+            headers,
+        );
+        self.inner.send_informational_headers(frame)
+    }
+
     pub fn send_response(
         &mut self,
         response: Response,

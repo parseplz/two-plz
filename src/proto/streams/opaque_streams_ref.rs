@@ -2,6 +2,7 @@ use http_plz::Response;
 use tracing::trace;
 
 use crate::frame::StreamId;
+use crate::proto::ProtoError;
 use crate::proto::streams::action::Actions;
 use crate::proto::streams::counts::Counts;
 use crate::proto::streams::recv::PartialResponse;
@@ -45,6 +46,18 @@ impl OpaqueStreamRef {
         me.actions
             .recv
             .poll_response(cx, &mut stream)
+    }
+
+    pub fn poll_informational(
+        &mut self,
+        cx: &Context,
+    ) -> Poll<Option<Result<Response, ProtoError>>> {
+        let mut me = self.inner.lock().unwrap();
+        let me = &mut *me;
+        let mut stream = me.store.resolve(self.key);
+        me.actions
+            .recv
+            .poll_informational(cx, &mut stream)
     }
 
     pub fn take_partial_response(&mut self) -> Option<Response> {

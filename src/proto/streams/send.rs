@@ -171,6 +171,36 @@ impl Send {
         Ok(())
     }
 
+    pub fn send_interim_informational_headers(
+        &mut self,
+        frame: frame::Headers,
+        buffer: &mut Buffer<Frame<Bytes>>,
+        stream: &mut Ptr,
+        task: &mut Option<Waker>,
+    ) -> Result<(), UserError> {
+        trace!(
+            "send_interim_informational_headers; frame={:?}; stream_id={:?}",
+            frame,
+            frame.stream_id()
+        );
+
+        if !stream.state.can_send_informational() {
+            return Err(UserError::UnexpectedFrameType);
+        }
+
+        // Validate headers
+        Self::check_headers(frame.fields())?;
+
+        debug_assert!(frame.is_informational());
+        debug_assert!(!frame.is_end_stream());
+
+        // Queue the frame for sending WITHOUT changing stream state so
+        // multiple 1xx responses and the final response can follow.
+        self.queue_frame(frame.into(), buffer, stream, task);
+
+        Ok(())
+    }
+
     fn check_headers(fields: &HeaderMap) -> Result<(), UserError> {
         // 8.1.2.2. Connection-Specific Header Fields
         if fields.has_key(const_headers::CONNECTION)

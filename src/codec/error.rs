@@ -52,6 +52,9 @@ pub enum UserError {
 
     /// Buffer limit is exceeded.
     BufferLimitExceeded,
+
+    /// Invalid status code for informational response (must be 1xx)
+    InvalidInformationalStatusCode,
 }
 
 // ===== impl SendError =====
@@ -109,6 +112,9 @@ impl fmt::Display for UserError {
                 "sending PUSH_PROMISE to peer who disabled server push"
             }
             BufferLimitExceeded => "buffer limit exceeded",
+            InvalidInformationalStatusCode => {
+                "invalid informational status code"
+            }
         })
     }
 }

@@ -196,6 +196,16 @@ impl ResponseFuture {
         self.inner.stream_id()
     }
 
+    /// Polls for informational responses (1xx status codes).
+    pub fn poll_informational(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Response, OpError>>> {
+        self.inner
+            .poll_informational(cx)
+            .map_err(Into::into)
+    }
+
     pub fn take_partial_response(&mut self) -> Option<Response> {
         self.inner.take_partial_response()
     }

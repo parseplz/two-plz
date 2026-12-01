@@ -8,7 +8,7 @@ use tracing::{span, trace};
 use crate::{
     codec::UserError,
     error::Reason,
-    frame::StreamId,
+    frame::{self, StreamId},
     message::TwoTwoFrame,
     proto::{
         error::Initiator,
@@ -48,6 +48,43 @@ impl StreamRef {
         me.actions
             .recv
             .take_request(&mut stream)
+    }
+
+    pub fn send_informational_headers(
+        &mut self,
+        frame: frame::Headers,
+    ) -> Result<(), UserError> {
+        let mut me = self.opaque.inner.lock().unwrap();
+        let me = &mut *me;
+        let stream = me.store.resolve(self.opaque.key);
+        let actions = &mut me.actions;
+
+        if stream.state.is_remote_reset() {
+            trace!("remote reset");
+            if let Some(task) = actions.task.take() {
+                task.wake();
+            }
+            return Err(UserError::InactiveStreamId);
+        }
+
+        let mut send_buffer = self.send_buffer.inner.lock().unwrap();
+        let send_buffer = &mut *send_buffer;
+
+        me.counts
+            .transition(stream, |_counts, stream| {
+                debug_assert!(frame.is_informational());
+                if frame.is_end_stream() {
+                    return Err(UserError::UnexpectedFrameType);
+                }
+                actions
+                    .send
+                    .send_interim_informational_headers(
+                        frame,
+                        send_buffer,
+                        stream,
+                        &mut actions.task,
+                    )
+            })
     }
 
     pub fn send_response(
