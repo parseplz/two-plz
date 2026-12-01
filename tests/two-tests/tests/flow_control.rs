@@ -1008,6 +1008,8 @@ async fn too_many_window_update_resets_causes_go_away() {
         assert!(err.is_err());
 
         let err = err.unwrap_err();
+        assert!(err.is_go_away());
+        assert!(err.is_library());
         assert_eq!(err.reason(), Some(Reason::ENHANCE_YOUR_CALM));
     };
 

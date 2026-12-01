@@ -821,6 +821,7 @@ async fn send_reset_explicitly_does_not_affect_local_limit() {
 
     let srv = async move {
         let mut s = ServerBuilder::new()
+            .max_local_error_reset_streams(Some(3))
             .handshake(mock)
             .await
             .unwrap();
