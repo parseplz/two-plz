@@ -1080,3 +1080,184 @@ async fn too_many_window_update_resets_causes_go_away() {
 
     join(client_fut, srv_fut).await;
 }
+
+#[tokio::test]
+async fn capacity_not_assigned_to_unopened_streams() {
+    support::trace_init!();
+
+    let (io, mut srv) = mock::new();
+
+    let srv_fut = async move {
+        let mut settings = frame::Settings::default();
+        settings.set_max_concurrent_streams(Some(1));
+        settings.set_initial_window_size(Some(5));
+        let settings = srv
+            .assert_client_handshake_with_settings(settings)
+            .await;
+        assert_default_settings!(settings);
+
+        srv.recv_frame(frames::headers(1).request(
+            "POST",
+            "https",
+            "www.example.com",
+            "/",
+        ))
+        .await;
+        srv.recv_frame(frames::data(1, "hello"))
+            .await;
+
+        // Stream 3 is still pending_open; must not steal conn capacity.
+        srv.send_frame(frames::window_update(3, 10))
+            .await;
+        srv.send_frame(frames::window_update(1, 5))
+            .await;
+        srv.recv_frame(frames::data(1, "world").eos())
+            .await;
+        srv.send_frame(frames::headers(1).response(200).eos())
+            .await;
+
+        srv.recv_frame(frames::headers(3).request(
+            "POST",
+            "https",
+            "www.example.com",
+            "/",
+        ))
+        .await;
+        srv.recv_frame(frames::data(3, vec![0u8; 15]))
+            .await;
+        srv.send_frame(frames::window_update(0, 10))
+            .await;
+        srv.send_frame(frames::window_update(
+            3,
+            frame::DEFAULT_INITIAL_WINDOW_SIZE - 15,
+        ))
+        .await;
+        srv.recv_frame(frames::data(3, vec![0u8; 16_384]))
+            .await;
+        srv.recv_frame(frames::data(3, vec![0u8; 16_384]))
+            .await;
+        srv.recv_frame(frames::data(3, vec![0u8; 16_384]))
+            .await;
+        srv.recv_frame(frames::data(3, vec![0u8; 16_368]).eos())
+            .await;
+        srv.send_frame(frames::headers(3).response(200).eos())
+            .await;
+    };
+
+    let client_fut = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+
+        let mut req1 = build_test_request_post("www.example.com");
+        req1.set_body(BytesMut::from("helloworld"));
+        let mut req2 = build_test_request_post("www.example.com");
+        req2.set_body(BytesMut::zeroed(
+            frame::DEFAULT_INITIAL_WINDOW_SIZE as usize,
+        ));
+
+        let resp1_fut = client.send_request(req1).unwrap();
+        let resp2_fut = client.send_request(req2).unwrap();
+
+        let resp1 = conn.drive(resp1_fut).await.unwrap();
+        assert_eq!(resp1.status(), &StatusCode::OK);
+
+        let resp2 = conn.drive(resp2_fut).await.unwrap();
+        assert_eq!(resp2.status(), &StatusCode::OK);
+
+        drop(client);
+        conn.await.unwrap();
+    };
+
+    join(srv_fut, client_fut).await;
+}
+
+#[tokio::test]
+async fn new_initial_window_size_capacity_not_assigned_to_unopened_streams() {
+    support::trace_init!();
+
+    let (io, mut srv) = mock::new();
+
+    let srv_fut = async move {
+        let mut settings = frame::Settings::default();
+        settings.set_max_concurrent_streams(Some(1));
+        settings.set_initial_window_size(Some(5));
+        let settings = srv
+            .assert_client_handshake_with_settings(settings)
+            .await;
+        assert_default_settings!(settings);
+
+        srv.recv_frame(frames::headers(1).request(
+            "POST",
+            "https",
+            "www.example.com",
+            "/",
+        ))
+        .await;
+        srv.recv_frame(frames::data(1, "hello"))
+            .await;
+        srv.send_frame(
+            frames::settings().initial_window_size(
+                frame::DEFAULT_INITIAL_WINDOW_SIZE,
+            ),
+        )
+        .await;
+        srv.recv_frame(frames::settings_ack())
+            .await;
+        srv.recv_frame(frames::data(1, "world").eos())
+            .await;
+        srv.send_frame(frames::headers(1).response(200).eos())
+            .await;
+
+        srv.recv_frame(frames::headers(3).request(
+            "POST",
+            "https",
+            "www.example.com",
+            "/",
+        ))
+        .await;
+        srv.recv_frame(frames::data(3, vec![0u8; 16_384]))
+            .await;
+        srv.recv_frame(frames::data(3, vec![0u8; 16_384]))
+            .await;
+        srv.recv_frame(frames::data(3, vec![0u8; 16_384]))
+            .await;
+        srv.recv_frame(frames::data(3, vec![0u8; 16_373]))
+            .await;
+        srv.send_frame(frames::window_update(0, 10))
+            .await;
+        srv.recv_frame(frames::data(3, vec![0u8; 10]).eos())
+            .await;
+        srv.send_frame(frames::headers(3).response(200).eos())
+            .await;
+    };
+
+    let client_fut = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+
+        let mut req1 = build_test_request_post("www.example.com");
+        req1.set_body(BytesMut::from("helloworld"));
+        let mut req2 = build_test_request_post("www.example.com");
+        req2.set_body(BytesMut::zeroed(
+            frame::DEFAULT_INITIAL_WINDOW_SIZE as usize,
+        ));
+
+        let resp1_fut = client.send_request(req1).unwrap();
+        let resp2_fut = client.send_request(req2).unwrap();
+
+        let resp1 = conn.drive(resp1_fut).await.unwrap();
+        assert_eq!(resp1.status(), &StatusCode::OK);
+
+        let resp2 = conn.drive(resp2_fut).await.unwrap();
+        assert_eq!(resp2.status(), &StatusCode::OK);
+
+        drop(client);
+        conn.await.unwrap();
+    };
+
+    join(srv_fut, client_fut).await;
+}
