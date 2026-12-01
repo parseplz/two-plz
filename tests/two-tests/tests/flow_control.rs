@@ -107,6 +107,71 @@ async fn release_capacity_sends_window_update() {
 }
 
 #[tokio::test]
+async fn window_updates_include_padded_length() {
+    support::trace_init!();
+
+    // Our manual way of sending padding frames, not supported publicly
+    const PAYLOAD_LEN: usize = 16_378;
+    let mut payload = Vec::with_capacity(PAYLOAD_LEN + 6);
+    payload.push(5);
+    payload.extend_from_slice(&[b'z'; PAYLOAD_LEN][..]);
+    payload.extend_from_slice(&[b'0'; 5][..]);
+
+    let (io, mut srv) = mock::new();
+
+    let client_fut = async move {
+        let (conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+
+        let request = build_test_request();
+        let resp_fut = client.send_request(request).unwrap();
+
+        join(async move { conn.await.expect("client") }, async move {
+            let resp = resp_fut.await.expect("response");
+            assert_eq!(resp.status(), &StatusCode::OK);
+            let body = resp.body_as_ref().unwrap();
+            assert_eq!(body.len(), PAYLOAD_LEN * 4);
+            assert!(body.iter().all(|&b| b == b'z'));
+        })
+        .await;
+    };
+
+    let srv_fut = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+        srv.send_frame(frames::headers(1).response(200))
+            .await;
+        srv.send_frame(frames::data(1, &payload[..]).padded())
+            .await;
+        srv.send_frame(frames::data(1, &payload[..]).padded())
+            .await;
+        srv.send_frame(frames::data(1, &payload[..]).padded())
+            .await;
+        // 2 * (16_378 + 5 + 1) = 32_768 >= 32_767
+        srv.recv_frame(frames::window_update(0, 32_768))
+            .await;
+        srv.recv_frame(frames::window_update(1, 32_768))
+            .await;
+        srv.send_frame(frames::data(1, &payload[..]).padded().eos())
+            .await;
+        // remaining 2 * 16_384 = 32_768 on connection;
+        // stream is closed so no stream window update
+        srv.recv_frame(frames::window_update(0, 32_768))
+            .await;
+    };
+
+    join(srv_fut, client_fut).await;
+}
+
+#[tokio::test]
 async fn release_capacity_of_small_amount_does_not_send_window_update() {
     support::trace_init!();
     let payload = [0u8; 16];

@@ -180,7 +180,8 @@ impl Recv {
         stream: &mut Ptr,
         role: &Role,
     ) -> Result<(), ProtoError> {
-        let size = frame.payload().len();
+        // could include padding
+        let size = frame.flow_controlled_len();
         // This should have been enforced at the codec::FramedRead layer, so
         // this is just a sanity check.
         assert!(size <= MAX_WINDOW_SIZE as usize);
@@ -223,6 +224,7 @@ impl Recv {
         }
 
         // check if content length decrement causes underflow
+        // use payload len, padding doesn't count for content-length
         if stream
             .dec_content_length(frame.payload().len())
             .is_err()
@@ -262,7 +264,7 @@ impl Recv {
             .map_err(ProtoError::library_go_away)?;
 
         // increment current buffer length
-        stream.curr_buf_len += size as usize;
+        stream.curr_buf_len += frame.payload().len();
 
         // Push the frame onto the recv buffer
         let event = Event::Data(frame.into_payload());
