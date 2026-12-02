@@ -559,6 +559,7 @@ impl Send {
     ) {
         let allocated = stream.connection_window_allocated;
         if allocated > 0 {
+            stream.connection_window_allocated = 0;
             let _ = self.recv_connection_window_update(
                 allocated,
                 stream.store_mut(),

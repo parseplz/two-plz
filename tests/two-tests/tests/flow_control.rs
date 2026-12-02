@@ -1261,3 +1261,104 @@ async fn new_initial_window_size_capacity_not_assigned_to_unopened_streams() {
 
     join(srv_fut, client_fut).await;
 }
+
+#[tokio::test]
+async fn cancel_stream_waiting_for_capacity_does_not_leak() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+    let (cancelled_tx, cancelled_rx) = tokio::sync::oneshot::channel();
+
+    let srv_fut = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+
+        srv.recv_frame(frames::headers(1).request(
+            "POST",
+            "https",
+            "example.com",
+            "/",
+        ))
+        .await;
+        srv.recv_frame(frames::headers(3).request(
+            "POST",
+            "https",
+            "example.com",
+            "/",
+        ))
+        .await;
+        srv.recv_frame(frames::data(1, vec![0u8; 16_384]))
+            .await;
+        srv.recv_frame(frames::data(1, vec![0u8; 16_384]))
+            .await;
+        srv.recv_frame(frames::data(1, vec![0u8; 16_384]))
+            .await;
+        srv.recv_frame(frames::data(1, vec![0u8; 16_383]).eos())
+            .await;
+        srv.send_frame(frames::headers(1).response(200).eos())
+            .await;
+
+        cancelled_rx.await.unwrap();
+        srv.send_frame(frames::window_update(0, 65_535))
+            .await;
+
+        let mut reset3_seen = false;
+        let mut data5_bytes = 0;
+        let mut data5_eos = false;
+        while !(reset3_seen && data5_eos) {
+            match srv.next().await.unwrap().unwrap() {
+                two_plz::frame::Frame::Reset(r) => {
+                    assert_eq!(r.stream_id(), 3);
+                    assert_eq!(r.reason(), Reason::CANCEL);
+                    reset3_seen = true;
+                }
+                two_plz::frame::Frame::Headers(h) => {
+                    assert_eq!(h.stream_id(), 5);
+                }
+                two_plz::frame::Frame::Data(d) => {
+                    assert_eq!(d.stream_id(), 5);
+                    data5_bytes += d.payload().len();
+                    if d.is_end_stream() {
+                        data5_eos = true;
+                    }
+                }
+                other => panic!("unexpected frame: {:?}", other),
+            }
+        }
+        assert_eq!(data5_bytes, 65_535);
+        srv.send_frame(frames::headers(5).response(200).eos())
+            .await;
+    };
+
+    let client_fut = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+
+        let mut req1 = build_test_request_post("example.com");
+        req1.set_body(BytesMut::zeroed(65_535));
+        let resp1_fut = client.send_request(req1).unwrap();
+
+        let mut req3 = build_test_request_post("example.com");
+        req3.set_body(BytesMut::zeroed(10));
+        let resp3_fut = client.send_request(req3).unwrap();
+
+        let resp1 = conn.drive(resp1_fut).await.unwrap();
+        assert_eq!(resp1.status(), &StatusCode::OK);
+
+        drop(resp3_fut);
+        cancelled_tx.send(()).unwrap();
+
+        let mut req5 = build_test_request_post("example.com");
+        req5.set_body(BytesMut::zeroed(65_535));
+        let resp5_fut = client.send_request(req5).unwrap();
+
+        let resp5 = conn.drive(resp5_fut).await.unwrap();
+        assert_eq!(resp5.status(), &StatusCode::OK);
+
+        drop(client);
+        conn.await.unwrap();
+    };
+
+    join(srv_fut, client_fut).await;
+}

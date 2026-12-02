@@ -119,16 +119,6 @@ impl Drop for OpaqueStreamRef {
             task.wake();
         }
 
-        // release capacity
-        if stream.connection_window_allocated > 0 {
-            let _ = actions
-                .send
-                .recv_connection_window_update(
-                    10,
-                    stream.store_mut(),
-                    &mut me.counts,
-                );
-        }
         // clear received buffer
         actions
             .recv
