@@ -12,6 +12,7 @@ use crate::{
         config::ConnectionConfig,
         ping_pong::PingHandler,
         streams::{
+            BufferStatus,
             buffer::Buffer,
             inner::Inner,
             opaque_streams_ref::OpaqueStreamRef,
@@ -262,6 +263,29 @@ impl Streams<Bytes> {
             .go_away(last_processed_id);
     }
 
+    fn poll_buffer_step<T, F>(
+        &self,
+        cx: &mut Context,
+        dst: &mut Codec<T, Bytes>,
+        mut buffer_step: F,
+    ) -> Poll<std::io::Result<()>>
+    where
+        T: AsyncWrite + Unpin,
+        F: FnMut(&mut Inner, &mut Codec<T, Bytes>) -> BufferStatus,
+    {
+        loop {
+            let status = {
+                let mut me = self.inner.lock().unwrap();
+                buffer_step(&mut me, dst)
+            };
+
+            match status {
+                BufferStatus::Complete => return Poll::Ready(Ok(())),
+                BufferStatus::CodecFull => ready!(dst.poll_ready(cx))?,
+            }
+        }
+    }
+
     // ===== Window Update =====
     pub fn poll_window_update<T>(
         &mut self,
@@ -271,8 +295,7 @@ impl Streams<Bytes> {
     where
         T: AsyncWrite + Unpin,
     {
-        let mut me = self.inner.lock().unwrap();
-        me.poll_window_update(cx, dst)
+        self.poll_buffer_step(cx, dst, |me, dst| me.buffer_window_updates(dst))
     }
 
     pub fn recv_window_update(
@@ -292,8 +315,37 @@ impl Streams<Bytes> {
     where
         T: AsyncWrite + Unpin,
     {
-        let mut me = self.inner.lock().unwrap();
-        me.poll_complete(&self.send_buffer, cx, dst)
+        loop {
+            // Make any required socket progress before taking stream locks.
+            ready!(dst.poll_ready(cx))?;
+
+            let status = {
+                let mut me = self.inner.lock().unwrap();
+                let status = me.buffer_pending(&self.send_buffer, dst);
+
+                // Register the task while holding the same lock used to
+                // observe that all pending frames have been buffered. A
+                // producer that queues another frame while the codec is being
+                // flushed will then take and wake this task.
+                if status == BufferStatus::Complete {
+                    trace!("task parked");
+                    me.actions.task = Some(cx.waker().clone());
+                }
+
+                status
+            };
+
+            match status {
+                BufferStatus::Complete => {}
+                BufferStatus::CodecFull => continue,
+            }
+
+            // Flush any frames staged by `buffer_pending` without holding the
+            // stream-state or send-buffer mutexes.
+            ready!(dst.flush(cx))?;
+
+            return Poll::Ready(Ok(()));
+        }
     }
 
     // ===== EOF =====
@@ -342,11 +394,9 @@ impl Streams<Bytes> {
     where
         T: AsyncWrite + Unpin,
     {
-        let mut me = self.inner.lock().unwrap();
-        let me = &mut *me;
-        me.actions
-            .recv
-            .send_pending_refusal(cx, dst)
+        self.poll_buffer_step(cx, dst, |me, dst| {
+            me.actions.recv.send_pending_refusal(dst)
+        })
     }
 
     /// Notify all streams that a connection-level error happened.

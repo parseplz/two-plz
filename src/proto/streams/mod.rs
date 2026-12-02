@@ -15,6 +15,12 @@ mod streams;
 mod streams_ref;
 
 pub(crate) use buffer::Buffer;
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum BufferStatus {
+    Complete,
+    CodecFull,
+}
 pub(crate) use opaque_streams_ref::OpaqueStreamRef;
 pub(crate) use recv::Open;
 pub use recv::PartialResponse;

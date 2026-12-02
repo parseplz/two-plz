@@ -9,6 +9,7 @@ use crate::proto::streams::send_buffer::SendBuffer;
 use crate::proto::{
     config::ConnectionConfig,
     streams::{
+        BufferStatus,
         Store,
         action::Actions,
         counts::Counts,
@@ -20,8 +21,6 @@ use crate::proto::{
 use std::io;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::task::Context;
-use std::task::Poll;
 
 use crate::role::Role;
 use bytes::Bytes;
@@ -581,11 +580,10 @@ impl Inner {
     }
 
     // ===== Poll ======
-    pub fn poll_window_update<T>(
+    pub(super) fn buffer_window_updates<T>(
         &mut self,
-        cx: &mut Context,
         dst: &mut Codec<T, Bytes>,
-    ) -> Poll<std::io::Result<()>>
+    ) -> BufferStatus
     where
         T: AsyncWrite + Unpin,
     {
@@ -594,12 +592,14 @@ impl Inner {
             .recv
             .check_connection_window_update
         {
-            return Poll::Ready(Ok(()));
+            return BufferStatus::Complete;
         }
 
         if let Some(size) = self.should_send_connection_window_update() {
+            if !dst.has_send_capacity() {
+                return BufferStatus::CodecFull;
+            }
             trace!("polling conn window update");
-            ready!(dst.poll_ready(cx))?;
             let frame = frame::WindowUpdate::new(StreamId::ZERO, size);
             dst.buffer(frame.into())
                 .expect("invalid WINDOW_UPDATE frame");
@@ -612,8 +612,10 @@ impl Inner {
         if let Some((stream_id, size)) =
             self.should_send_stream_window_update()
         {
+            if !dst.has_send_capacity() {
+                return BufferStatus::CodecFull;
+            }
             trace!("polling stream window update| {:?}", stream_id);
-            ready!(dst.poll_ready(cx))?;
             let frame = frame::WindowUpdate::new(stream_id, size);
             dst.buffer(frame.into())
                 .expect("invalid WINDOW_UPDATE frame");
@@ -631,7 +633,7 @@ impl Inner {
             .recv
             .check_stream_window_update = None;
 
-        Poll::Ready(Ok(()))
+        BufferStatus::Complete
     }
 
     pub fn should_send_connection_window_update(
@@ -658,29 +660,22 @@ impl Inner {
             })
     }
 
-    pub fn poll_complete<T>(
+    pub(super) fn buffer_pending<T>(
         &mut self,
         send_buffer: &SendBuffer<Bytes>,
-        cx: &mut Context,
         dst: &mut Codec<T, Bytes>,
-    ) -> Poll<std::io::Result<()>>
+    ) -> BufferStatus
     where
         T: AsyncWrite + Unpin,
     {
         let mut send_buffer = send_buffer.inner.lock().unwrap();
         let send_buffer = &mut *send_buffer;
-        trace!("polling streams");
-        ready!(self.actions.send.poll_complete(
-            cx,
+        trace!("buffering streams");
+        self.actions.send.buffer_pending(
             send_buffer,
             &mut self.store,
             &mut self.counts,
             dst,
-        ))?;
-
-        // Nothing else to do, track the task
-        trace!("task parked");
-        self.actions.task = Some(cx.waker().clone());
-        Poll::Ready(Ok(()))
+        )
     }
 }

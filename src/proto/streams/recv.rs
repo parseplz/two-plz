@@ -21,7 +21,7 @@ use crate::{
         MAX_WINDOW_SIZE, ProtoError, WindowSize,
         config::ConnectionConfig,
         streams::{
-            Store,
+            BufferStatus, Store,
             buffer::Buffer,
             counts::Counts,
             flow_control::FlowControl,
@@ -899,22 +899,23 @@ impl Recv {
     }
 
     // ===== Poll =====
-    pub(crate) fn send_pending_refusal<T>(
+    pub(super) fn send_pending_refusal<T>(
         &mut self,
-        cx: &mut Context<'_>,
         dst: &mut Codec<T, Bytes>,
-    ) -> Poll<std::io::Result<()>>
+    ) -> BufferStatus
     where
         T: tokio::io::AsyncWrite + Unpin,
     {
         if let Some(stream_id) = self.refused {
-            ready!(dst.poll_ready(cx))?;
+            if !dst.has_send_capacity() {
+                return BufferStatus::CodecFull;
+            }
             let frame = frame::Reset::new(stream_id, Reason::REFUSED_STREAM);
             dst.buffer(frame.into())
                 .expect("invalid RST_STREAM frame");
         }
         self.refused = None;
-        Poll::Ready(Ok(()))
+        BufferStatus::Complete
     }
 
     pub fn poll_response(

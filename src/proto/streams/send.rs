@@ -15,6 +15,7 @@ use crate::proto::ProtoError;
 use crate::proto::config::ConnectionConfig;
 use crate::proto::error::Initiator;
 use crate::proto::ping_pong::PingHandler;
+use crate::proto::streams::BufferStatus;
 use crate::proto::streams::Resolve;
 use crate::proto::streams::Store;
 use crate::proto::streams::buffer::Buffer;
@@ -959,20 +960,23 @@ impl Send {
         }
     }
 
-    pub fn poll_complete<T>(
+    pub(super) fn buffer_pending<T>(
         &mut self,
-        cx: &mut Context,
         buffer: &mut Buffer<Frame<Bytes>>,
         store: &mut Store,
         counts: &mut Counts,
         dst: &mut Codec<T, Bytes>,
-    ) -> Poll<io::Result<()>>
+    ) -> BufferStatus
     where
         T: AsyncWrite + Unpin,
     {
-        ready!(dst.poll_ready(cx))?;
+        trace!("buffer_pending");
         let max_frame_len = dst.max_send_frame_size();
         loop {
+            if !dst.has_send_capacity() {
+                return BufferStatus::CodecFull;
+            }
+
             if let Some(mut stream) = self.pop_pending_open(store, counts) {
                 self.pending_send
                     .push_front(&mut stream);
@@ -983,11 +987,9 @@ impl Send {
                     trace!("frame buffered| {:?}", frame);
                     dst.buffer(frame)
                         .expect("invalid frame");
-                    ready!(dst.poll_ready(cx))?;
                 }
                 None => {
-                    ready!(dst.flush(cx))?;
-                    return Poll::Ready(Ok(()));
+                    return BufferStatus::Complete;
                 }
             }
         }

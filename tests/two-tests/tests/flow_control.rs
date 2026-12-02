@@ -1,5 +1,106 @@
 use support::prelude::*;
+use std::sync::{
+    Arc, Barrier,
+    atomic::{AtomicU8, Ordering},
+};
 use tokio::sync::oneshot;
+
+const LOST_WAKE_FIRST_DATA: &[u8] = b"lost-wakeup-first-data";
+const LOST_WAKE_SECOND_DATA: &[u8] = b"lost-wakeup-second-data";
+
+#[derive(Clone)]
+struct FlushInterleave {
+    state: Arc<AtomicU8>,
+    entered: Arc<Barrier>,
+    resume: Arc<Barrier>,
+}
+
+impl FlushInterleave {
+    fn new() -> Self {
+        Self {
+            state: Arc::new(AtomicU8::new(0)),
+            entered: Arc::new(Barrier::new(2)),
+            resume: Arc::new(Barrier::new(2)),
+        }
+    }
+
+    fn arm(&self) {
+        assert_eq!(self.state.swap(1, Ordering::SeqCst), 0);
+    }
+
+    fn observe_write(&self, buf: &[u8]) {
+        if buf
+            .windows(LOST_WAKE_FIRST_DATA.len())
+            .any(|window| window == LOST_WAKE_FIRST_DATA)
+        {
+            let _ = self
+                .state
+                .compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst);
+        }
+    }
+
+    fn block_flush(&self) {
+        if self
+            .state
+            .compare_exchange(2, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            self.entered.wait();
+            self.resume.wait();
+        }
+    }
+
+    fn wait_for_flush(&self) {
+        self.entered.wait();
+    }
+
+    fn resume_flush(&self) {
+        self.resume.wait();
+    }
+}
+
+struct FlushInterleaveIo {
+    inner: mock::Mock,
+    interleave: FlushInterleave,
+}
+
+impl AsyncRead for FlushInterleaveIo {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio_io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for FlushInterleaveIo {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        this.interleave.observe_write(buf);
+        Pin::new(&mut this.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        this.interleave.block_flush();
+        Pin::new(&mut this.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
 
 // skipped
 // recv_data_overflows_connection_window
@@ -1755,4 +1856,110 @@ async fn window_updates_include_max_padded_length() {
     };
 
     join(srv_fut, client_fut).await;
+}
+
+#[tokio::test]
+async fn send_enqueued_during_unlocked_flush_wakes_connection() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+    let interleave = FlushInterleave::new();
+    let io = FlushInterleaveIo {
+        inner: io,
+        interleave: interleave.clone(),
+    };
+    let (headers_received_tx, headers_received_rx) = oneshot::channel();
+
+    let h2 = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+        let setup_req = Request::builder()
+            .method(Method::GET)
+            .uri(build_test_uri())
+            .build();
+        let setup_resp = client.send_request(setup_req).unwrap();
+
+        // Ensure the connection has finished flushing stream 1's HEADERS and
+        // parked its task waker before the first DATA request consumes it.
+        conn.drive(headers_received_rx).await.unwrap();
+
+        interleave.arm();
+        let mut first_req = build_test_request_post("http2.akamai.com");
+        first_req.set_body(BytesMut::from(LOST_WAKE_FIRST_DATA));
+        let first_resp = client.send_request(first_req).unwrap();
+
+        let mut producer_client = client.clone();
+        let producer_interleave = interleave.clone();
+        let producer = thread::spawn(move || {
+            producer_interleave.wait_for_flush();
+            let mut second_req = build_test_request_post("http2.akamai.com");
+            second_req.set_body(BytesMut::from(LOST_WAKE_SECOND_DATA));
+            let second_resp = producer_client.send_request(second_req);
+            producer_interleave.resume_flush();
+            second_resp.unwrap()
+        });
+
+        let first_resp = {
+            // Suppress unrelated/spurious connection polls so only a wake
+            // registered during the critical flush interval can make progress.
+            let mut woken_conn = (&mut conn).wakened();
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                woken_conn.drive(first_resp),
+            )
+            .await
+            .expect("connection was not woken for request queued during flush")
+            .unwrap()
+        };
+        assert_eq!(first_resp.status(), &StatusCode::NO_CONTENT);
+
+        let second_resp = producer.join().unwrap();
+        let second_resp = conn.drive(second_resp).await.unwrap();
+        assert_eq!(second_resp.status(), &StatusCode::NO_CONTENT);
+
+        let setup_resp = conn.drive(setup_resp).await.unwrap();
+        assert_eq!(setup_resp.status(), &StatusCode::NO_CONTENT);
+
+        drop(client);
+        conn.await.unwrap();
+    };
+
+    let srv = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+        headers_received_tx.send(()).unwrap();
+        srv.recv_frame(frames::headers(3).request(
+            "POST",
+            "https",
+            "http2.akamai.com",
+            "/",
+        ))
+        .await;
+        srv.recv_frame(frames::data(3, LOST_WAKE_FIRST_DATA).eos())
+            .await;
+        srv.recv_frame(frames::headers(5).request(
+            "POST",
+            "https",
+            "http2.akamai.com",
+            "/",
+        ))
+        .await;
+        srv.recv_frame(frames::data(5, LOST_WAKE_SECOND_DATA).eos())
+            .await;
+        srv.send_frame(frames::headers(3).response(204).eos())
+            .await;
+        srv.send_frame(frames::headers(5).response(204).eos())
+            .await;
+        srv.send_frame(frames::headers(1).response(204).eos())
+            .await;
+    };
+
+    join(srv, h2).await;
 }
