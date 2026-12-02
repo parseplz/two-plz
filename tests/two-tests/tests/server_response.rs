@@ -93,6 +93,48 @@ async fn server_builder_set_max_concurrent_streams() {
 }
 
 #[tokio::test]
+async fn server_builder_header_table_size() {
+    support::trace_init!();
+
+    for size in [0, 10000] {
+        let (io, mut client) = mock::new();
+
+        let mut expected = frame::Settings::default();
+        expected.set_header_table_size(Some(size));
+        expected.set_enable_push(false);
+
+        let client = async move {
+            let recv_settings = client.assert_server_handshake().await;
+            assert_frame_eq(recv_settings, expected);
+            client
+                .send_frame(
+                    frames::headers(1)
+                        .request("GET", "https", "example.com", "/")
+                        .eos(),
+                )
+                .await;
+            client
+                .recv_frame(frames::headers(1).response(200).eos())
+                .await;
+        };
+
+        let builder = ServerBuilder::new().header_table_size(size);
+
+        let srv = async move {
+            let mut s = builder.handshake(io).await.expect("handshake");
+            let (req, mut stream) = s.accept().await.unwrap().unwrap();
+            assert_eq!(req.method(), &Method::GET);
+            stream
+                .send_response(build_test_response())
+                .unwrap();
+            assert!(s.accept().await.is_none());
+        };
+
+        join(client, srv).await;
+    }
+}
+
+#[tokio::test]
 async fn serve_request() {
     support::trace_init!();
     let (mock, mut client) = mock::new();
