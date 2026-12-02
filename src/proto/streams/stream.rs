@@ -71,6 +71,7 @@ pub(crate) struct Stream {
     pub _is_recv: bool,
     /// Task tracking receiving frames
     pub recv_task: Option<Waker>,
+    pub is_polling_informational: bool,
 
     /// Next Accept
     pub next_pending_accept: Option<Key>,
@@ -126,6 +127,7 @@ impl Stream {
             content_length: ContentLength::Omitted,
             _is_recv: true,
             recv_task: None,
+            is_polling_informational: false,
             // next accept
             next_pending_accept: None,
             is_pending_accept: false,
@@ -241,6 +243,7 @@ impl Stream {
 
     // ===== task =====
     pub fn notify_recv(&mut self) {
+        self.is_polling_informational = false;
         if let Some(task) = self.recv_task.take() {
             trace!("notified");
             task.wake();

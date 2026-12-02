@@ -358,10 +358,16 @@ impl Recv {
             // when EOS for stream 1 is received, we add both stream 1 and
             // stream 3 to pending_accept
             //
-            // for client, we can just notify the client
-            if is_eos && role.is_client() {
-                stream.notify_recv();
-                return Ok(());
+            // for client, notify recv on EOS, or on non-EOS final headers
+            // only if a `poll_informational` future is waiting
+            if role.is_client() {
+                if is_eos {
+                    stream.notify_recv();
+                    return Ok(());
+                }
+                if stream.is_polling_informational {
+                    stream.notify_recv();
+                }
             }
 
             self.pending_complete.push(stream);
@@ -383,7 +389,9 @@ impl Recv {
                 &mut self.buffer,
                 Event::InformationalHeaders(message),
             );
-            stream.notify_recv();
+            if stream.is_polling_informational {
+                stream.notify_recv();
+            }
         }
 
         Ok(())
@@ -925,6 +933,7 @@ impl Recv {
                 }
                 return Poll::Ready(Err(inner_result));
             };
+            stream.is_polling_informational = false;
             stream.recv_task = Some(cx.waker().clone());
             Poll::Pending
         }
@@ -938,6 +947,14 @@ impl Recv {
     ) -> Poll<Option<Result<Response, ProtoError>>> {
         if let Some(event) = stream.pending_recv.pop_front(&mut self.buffer) {
             match event {
+                Event::Headers(PollMessage::Client(response)) => {
+                    // Final response
+                    stream.pending_recv.push_front(
+                        &mut self.buffer,
+                        Event::Headers(PollMessage::Client(response)),
+                    );
+                    return Poll::Ready(None);
+                }
                 Event::InformationalHeaders(PollMessage::Client(response)) => {
                     return Poll::Ready(Some(Ok(response)));
                 }
@@ -950,6 +967,7 @@ impl Recv {
         }
 
         if stream.state.ensure_recv_open()? {
+            stream.is_polling_informational = true;
             stream.recv_task = Some(cx.waker().clone());
             Poll::Pending
         } else {

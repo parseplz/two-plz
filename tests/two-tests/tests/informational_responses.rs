@@ -308,6 +308,85 @@ async fn send_informational_after_send_response_returns_error() {
 }
 
 #[tokio::test]
+async fn client_poll_informational_responses_none() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+
+    let (sync_sender, sync_receiver) = tokio::sync::oneshot::channel::<()>();
+
+    let srv = async move {
+        let recv_settings = srv.assert_client_handshake().await;
+        assert_default_settings!(recv_settings);
+
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+
+        // Send final response directly
+        srv.send_frame(frames::headers(1).response(StatusCode::OK))
+            .await;
+
+        // The server may not close the stream immediately.
+        // Let's simulate this by waiting from client.
+        // Continue after the client received the response headers
+        tokio::time::timeout(Duration::from_secs(4), sync_receiver)
+            .await
+            .expect("Client blocked on informational headers")
+            .unwrap();
+        srv.send_frame(frames::data(1, &b"request body"[..]).eos())
+            .await;
+    };
+
+    let client = async move {
+        let (conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .expect("handshake");
+
+        let request = build_test_request();
+        let mut response_future = client.send_request(request).unwrap();
+
+        let conn_fut = async move {
+            conn.await.expect("connection error");
+        };
+
+        let response_fut = async move {
+            // Poll for informational responses
+            loop {
+                match poll_fn(|cx| response_future.poll_informational(cx))
+                    .await
+                {
+                    Some(Ok(rsp)) => {
+                        panic!("Unexpected informational response {:?}", rsp)
+                    }
+                    Some(Err(e)) => {
+                        panic!("Error polling informational: {:?}", e)
+                    }
+                    None => break,
+                }
+            }
+            // Let the server continue sending responses
+            sync_sender.send(()).unwrap();
+
+            // Get the final response
+            let response = response_future.await.expect("response error");
+            assert_eq!(response.status(), &StatusCode::OK);
+            assert_eq!(
+                response.body_as_ref().unwrap().as_ref(),
+                b"request body"
+            );
+        };
+
+        join(conn_fut, response_fut).await;
+    };
+
+    join(srv, client).await;
+}
+
+#[tokio::test]
 async fn client_poll_informational_responses() {
     support::trace_init!();
     let (io, mut srv) = mock::new();
