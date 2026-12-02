@@ -309,7 +309,7 @@ where
     /// queued before the peer preface arrives. Servers complete the full peer
     /// preface exchange before this returns.
     pub async fn handshake<T>(
-        mut self,
+        self,
         io: T,
     ) -> Result<R::Connection<T>, PrefaceError>
     where
@@ -330,7 +330,7 @@ where
     }
 
     fn build_config(
-        &mut self,
+        mut self,
         peer_settings: frame::Settings,
     ) -> ConnectionConfig {
         ConnectionConfig {
@@ -340,7 +340,7 @@ where
             reset_stream_duration: self.reset_stream_duration,
             local_reset_stream_max: self.local_reset_stream_max,
             remote_reset_stream_max: self.remote_reset_stream_max,
-            local_settings: self.settings.clone(),
+            local_settings: self.settings,
             peer_settings,
             spa_tracker: self
                 .role
