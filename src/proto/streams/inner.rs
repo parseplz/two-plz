@@ -423,8 +423,9 @@ impl Inner {
             frame.reason(),
         );
 
+        let role = counts.role();
         self.store.for_each(|stream| {
-            if stream.id > last_stream_id {
+            if stream.id > last_stream_id && role.is_local_init(stream.id) {
                 counts.transition(stream, |counts, stream| {
                     // notify receivers
                     actions

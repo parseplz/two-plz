@@ -463,6 +463,73 @@ async fn goaway_even_if_client_sent_goaway() {
 }
 
 #[tokio::test]
+async fn client_goaway_does_not_kill_remote_initiated_streams() {
+    support::trace_init!();
+    let (mock, mut client) = mock::new();
+    let (req_tx, req_rx) = tokio::sync::oneshot::channel();
+    let (goaway_tx, goaway_rx) = tokio::sync::oneshot::channel();
+
+    let client = async move {
+        let settings = client.assert_server_handshake().await;
+        assert_default_settings!(settings);
+
+        // Client sends a request on stream 1
+        client
+            .send_frame(
+                frames::headers(1)
+                    .request("GET", "https", "example.com", "/")
+                    .eos(),
+            )
+            .await;
+        req_rx.await.unwrap();
+
+        // Client sends GOAWAY(0) and ping-pong to ensure server processed it
+        client.send_frame(frames::go_away(0)).await;
+        client.ping_pong([0; 8]).await;
+        goaway_tx.send(()).unwrap();
+
+        // Server should still be able to send the response + body
+        client
+            .recv_frame(frames::headers(1).response(200))
+            .await;
+        client
+            .recv_frame(frames::data(1, "the response body").eos())
+            .await;
+        // Server sends its own GOAWAY and closes
+        client.recv_frame(frames::go_away(1)).await;
+        client.recv_eof().await;
+    };
+
+    let srv = async move {
+        let mut s = ServerBuilder::new()
+            .handshake(mock)
+            .await
+            .unwrap();
+        let (req, mut stream) = s.accept().await.unwrap().unwrap();
+        assert_eq!(req.method(), &Method::GET);
+        req_tx.send(()).unwrap();
+
+        let send_body = async {
+            goaway_rx.await.unwrap();
+            let rsp = Response::builder()
+                .status(200)
+                .body(BytesMut::from(&b"the response body"[..]))
+                .build()
+                .unwrap();
+            stream.send_response(rsp).unwrap();
+        };
+
+        let mut srv_fut = Box::pin(async move {
+            assert!(s.accept().await.is_none(), "unexpected request");
+        });
+        srv_fut.drive(send_body).await;
+        srv_fut.await;
+    };
+
+    join(client, srv).await;
+}
+
+#[tokio::test]
 async fn sends_reset_cancel_when_res_is_dropped() {
     support::trace_init!();
     let (mock, mut client) = mock::new();
