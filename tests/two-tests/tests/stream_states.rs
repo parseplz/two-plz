@@ -1229,3 +1229,65 @@ async fn implicit_cancel_with_max_concurrent_stream() {
 
     join(srv_fut, client_fut).await;
 }
+
+#[tokio::test]
+async fn recv_end_stream_survives_reset() {
+    assert_recv_end_stream_survives_reset(Reason::NO_ERROR).await;
+}
+
+#[tokio::test]
+async fn recv_end_stream_preserves_reset_reason() {
+    assert_recv_end_stream_survives_reset(Reason::INTERNAL_ERROR).await;
+}
+
+async fn assert_recv_end_stream_survives_reset(reset_reason: Reason) {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+    let (done_tx, done_rx) = oneshot::channel();
+
+    let srv_fut = async move {
+        let mut settings = frame::Settings::default();
+        settings.set_initial_window_size(Some(5));
+        let settings = srv
+            .assert_client_handshake_with_settings(settings)
+            .await;
+        assert_default_settings!(settings);
+        srv.recv_frame(frames::headers(1).request(
+            "POST",
+            "https",
+            "example.com",
+            "/",
+        ))
+        .await;
+        srv.recv_frame(frames::data(1, "hello"))
+            .await;
+        srv.send_frame(frames::headers(1).response(200).eos())
+            .await;
+        srv.send_frame(frames::reset(1).reason(reset_reason))
+            .await;
+        srv.ping_pong([1; 8]).await;
+        done_tx.send(()).unwrap();
+    };
+
+    let client_fut = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+        let mut request = build_test_request_post("example.com");
+        request.set_body(BytesMut::from("helloworld"));
+        let response = client.send_request(request).unwrap();
+
+        // Process both the response EOS and RST_STREAM before polling response.
+        conn.drive(done_rx).await.unwrap();
+
+        let response = response.await.unwrap();
+        assert_eq!(response.status(), &StatusCode::OK);
+        assert!(response.body_as_ref().is_none());
+
+        drop(client);
+        conn.await.unwrap();
+    };
+
+    join(srv_fut, client_fut).await;
+}
