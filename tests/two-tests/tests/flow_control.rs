@@ -1483,3 +1483,114 @@ async fn cancel_stream_waiting_for_capacity_does_not_leak() {
 
     join(srv_fut, client_fut).await;
 }
+
+#[tokio::test]
+async fn goaway_ignores_data_but_returns_connection_capacity() {
+    support::trace_init!();
+
+    for padded in [false, true] {
+        let (io, mut client) = mock::new();
+
+        // Test both with and without padding
+        let data = if padded {
+            let mut frame = vec![0u8; 16_384];
+            frame[0] = 5; // 5 bytes of padding
+            frame
+        } else {
+            vec![0u8; 16_384]
+        };
+
+        let client = async move {
+            let _ = client.assert_server_handshake().await;
+
+            client
+                .send_frame(
+                    frames::headers(1)
+                        .request("GET", "https", "example.com", "/")
+                        .eos(),
+                )
+                .await;
+
+            // Receive GOAWAY(MAX) + PING from graceful shutdown.
+            client.recv_frame(frames::go_away(2147483647)).await;
+            client
+                .recv_frame(frames::ping(frame::Ping::SHUTDOWN))
+                .await;
+
+            client
+                .recv_frame(frames::headers(1).response(200).eos())
+                .await;
+
+            // Stream 3 arrives "in flight" before client processes GOAWAY.
+            client
+                .send_frame(frames::headers(3).request(
+                    "POST",
+                    "https",
+                    "example.com",
+                    "/",
+                ))
+                .await;
+
+            // Complete the graceful shutdown handshake.
+            client
+                .send_frame(frames::ping(frame::Ping::SHUTDOWN).pong())
+                .await;
+
+            // Final GOAWAY(3): streams 1 and 3 are accepted; above rejected.
+            client.recv_frame(frames::go_away(3)).await;
+
+            // Stream 5 > last_stream_id=3; DATA is ignored,
+            // but connection window must still be replenished.
+            client
+                .send_frame(frames::headers(5).request(
+                    "POST",
+                    "https",
+                    "example.com",
+                    "/",
+                ))
+                .await;
+            client
+                .send_frame(if padded {
+                    frames::data(5, &data[..]).padded()
+                } else {
+                    frames::data(5, &data[..])
+                })
+                .await;
+            client
+                .send_frame(if padded {
+                    frames::data(5, &data[..]).padded()
+                } else {
+                    frames::data(5, &data[..])
+                })
+                .await;
+
+            client
+                .recv_frame(frames::window_update(0, 16_384 * 2))
+                .await;
+
+            client.send_frame(frames::data(3, "").eos()).await;
+
+            client
+                .recv_frame(frames::headers(3).response(200).eos())
+                .await;
+
+            client.recv_eof().await;
+        };
+
+        let srv = async move {
+            let mut srv = ServerBuilder::new().handshake(io).await.unwrap();
+
+            let (_req, mut stream) = srv.accept().await.unwrap().unwrap();
+            srv.graceful_shutdown();
+            stream.send_response(build_test_response()).unwrap();
+
+            let (req, mut stream) = srv.accept().await.unwrap().unwrap();
+            assert!(req.body_as_ref().is_none_or(|b| b.is_empty()));
+            stream.send_response(build_test_response()).unwrap();
+
+            assert!(srv.accept().await.is_none(), "unexpected stream");
+        };
+
+        join(client, srv).await;
+    }
+}

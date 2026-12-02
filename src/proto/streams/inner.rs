@@ -2,7 +2,6 @@ use crate::Codec;
 use crate::frame;
 use crate::frame::Reason;
 use crate::frame::StreamId;
-use crate::proto::MAX_WINDOW_SIZE;
 use crate::proto::ProtoError;
 use crate::proto::WindowSize;
 use crate::proto::error::Initiator;
@@ -74,6 +73,10 @@ impl Inner {
                 // The GOAWAY process has begun. All streams with a greater ID
                 // than specified as part of GOAWAY should be ignored.
                 if id > self.actions.recv.max_stream_id() {
+                    // We still need to account for connection flow control.
+                    self.actions
+                        .recv
+                        .ignore_data(frame.flow_controlled_len())?;
                     return Ok(());
                 }
 
@@ -82,18 +85,9 @@ impl Inner {
                     .is_forgotten_stream(&self.counts.role(), id)
                 {
                     trace!("forgotten stream");
-                    let sz = frame.flow_controlled_len();
-                    // This should have been enforced at the codec::FramedRead
-                    // layer, so this is just a sanity check.
-                    assert!(sz <= MAX_WINDOW_SIZE as usize);
-                    let sz = sz as WindowSize;
-                    // consume connection flow control
                     self.actions
                         .recv
-                        .check_connection_window_update = true;
-                    self.actions
-                        .recv
-                        .dec_connection_window(sz)?;
+                        .ignore_data(frame.flow_controlled_len())?;
                     return Err(ProtoError::library_reset(
                         id,
                         Reason::STREAM_CLOSED,

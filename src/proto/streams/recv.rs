@@ -713,6 +713,15 @@ impl Recv {
         self.flow.should_send_window_update()
     }
 
+    pub fn ignore_data(&mut self, sz: usize) -> Result<(), ProtoError> {
+        // This should have been enforced at the codec::FramedRead layer, so
+        // this is just a sanity check.
+        assert!(sz <= MAX_WINDOW_SIZE as usize);
+        self.dec_connection_window(sz as WindowSize)?;
+        self.check_connection_window_update = true;
+        Ok(())
+    }
+
     // ===== Misc ======
 
     pub fn init_window_sz(&self) -> WindowSize {
