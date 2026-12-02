@@ -1,5 +1,6 @@
 pub mod connection;
 
+pub(crate) use self::connection::DataFrameBudget;
 pub use error::ProtoError;
 pub mod config;
 pub mod error;

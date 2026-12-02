@@ -3,9 +3,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::proto::config::ConnectionConfig;
 use crate::proto::{
-    DEFAULT_DATA_FRAME_BUDGET, DEFAULT_LOCAL_RESET_COUNT_MAX,
-    DEFAULT_REMOTE_RESET_COUNT_MAX, DEFAULT_RESET_STREAM_MAX,
-    DEFAULT_RESET_STREAM_SECS,
+    DEFAULT_LOCAL_RESET_COUNT_MAX, DEFAULT_REMOTE_RESET_COUNT_MAX,
+    DEFAULT_RESET_STREAM_MAX, DEFAULT_RESET_STREAM_SECS, DataFrameBudget,
 };
 use crate::role::Role;
 use crate::spa::Mode;
@@ -70,7 +69,7 @@ pub struct Builder<R> {
     /// connection-level budget for DATA framing overhead.
     ///
     /// When this gets exhausted, we issue a GOAWAY with `ENHANCE_YOUR_CALM`.
-    pub data_frame_budget: usize,
+    pub(crate) data_frame_budget: DataFrameBudget,
 }
 
 impl<R> Default for Builder<R>
@@ -100,7 +99,7 @@ where
             settings,
             role: R::role_opts(),
             max_recv_buffer_size: usize::MAX,
-            data_frame_budget: DEFAULT_DATA_FRAME_BUDGET,
+            data_frame_budget: DataFrameBudget::Auto,
         }
     }
 
@@ -323,9 +322,11 @@ where
     /// When this budget is exhausted, the connection is closed with
     /// `ENHANCE_YOUR_CALM`.
     ///
-    /// The default is currently 25,600 bytes, but is subject to change.
+    /// By default, the budget is half the initial connection window, with a
+    /// minimum of 25,600 bytes. Increasing the connection window therefore
+    /// also increases the permitted framing overhead.
     pub fn data_frame_budget(mut self, budget: usize) -> Self {
-        self.data_frame_budget = budget;
+        self.data_frame_budget = DataFrameBudget::Configured(budget);
         self
     }
 
@@ -375,7 +376,9 @@ where
                 .take_spa_mode()
                 .map(Into::into),
             max_recv_buffer_size: self.max_recv_buffer_size,
-            data_frame_budget: self.data_frame_budget,
+            data_frame_budget: self
+                .data_frame_budget
+                .resolve(self.initial_connection_window_size),
         }
     }
 }
