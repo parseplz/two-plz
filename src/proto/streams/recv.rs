@@ -116,9 +116,15 @@ pub struct Recv {
 #[derive(Debug)]
 pub(super) enum Event {
     Headers(PollMessage),
-    Data(Bytes),
+    Data(DataEvent),
     Trailers(HeaderMap),
     InformationalHeaders(PollMessage),
+}
+
+#[derive(Debug)]
+pub(super) struct DataEvent {
+    pub(super) payload: Bytes,
+    pub(super) is_budgeted: bool,
 }
 
 impl Recv {
@@ -183,7 +189,7 @@ impl Recv {
         &mut self,
         frame: frame::Data,
         stream: &mut Ptr,
-        role: &Role,
+        counts: &mut Counts,
     ) -> Result<(), ProtoError> {
         // could include padding
         let size = frame.flow_controlled_len();
@@ -275,7 +281,11 @@ impl Recv {
         // message; flow-control accounting still runs below, so only skip
         // buffering an event that would never be returned to the user.
         if !frame.payload().is_empty() || is_eos {
-            let event = Event::Data(frame.into_payload());
+            let is_budgeted = !is_eos;
+            let event = Event::Data(DataEvent {
+                payload: frame.into_payload(),
+                is_budgeted,
+            });
             stream
                 .pending_recv
                 .push_back(&mut self.buffer, event);
@@ -291,7 +301,7 @@ impl Recv {
         }
 
         if is_eos {
-            self.move_from_pending_complete(stream, role);
+            self.move_from_pending_complete(stream, counts);
         }
 
         // if !is_eos, add stream key to check for window update
@@ -380,7 +390,7 @@ impl Recv {
 
             self.pending_complete.push(stream);
             if is_eos {
-                self.move_from_pending_complete(stream, &role);
+                self.move_from_pending_complete(stream, counts);
             }
         } else {
             // This is an informational response (1xx status code)
@@ -521,7 +531,7 @@ impl Recv {
         &mut self,
         frame: frame::Headers,
         stream: &mut Ptr,
-        role: &Role,
+        counts: &mut Counts,
     ) -> Result<(), ProtoError> {
         // Transition the state
         stream.state.recv_close()?;
@@ -540,7 +550,7 @@ impl Recv {
         stream
             .pending_recv
             .push_back(&mut self.buffer, Event::Trailers(frame.into_fields()));
-        self.move_from_pending_complete(stream, role);
+        self.move_from_pending_complete(stream, counts);
         Ok(())
     }
 
@@ -578,7 +588,7 @@ impl Recv {
         stream
             .state
             .recv_reset(frame, is_pending_send);
-        self.move_from_pending_complete(stream, &counts.role());
+        self.move_from_pending_complete(stream, counts);
         stream.notify_recv();
 
         // TODO(ws)
@@ -668,22 +678,36 @@ impl Recv {
         self.max_stream_id = last_processed_id;
     }
 
-    pub fn clear_stream_queue(&mut self, stream: &mut Stream) {
-        if stream.is_pending_complete {
-            while let Some(frame) = stream
-                .pending_recv
-                .pop_front(&mut self.buffer)
+    pub fn clear_stream_queue(
+        &mut self,
+        stream: &mut Stream,
+        counts: &mut Counts,
+    ) {
+        while let Some(frame) = stream
+            .pending_recv
+            .pop_front(&mut self.buffer)
+        {
+            trace!(?frame, "dropping recvd frames");
+            if let Event::Data(data) = frame
+                && data.is_budgeted
             {
-                trace!(?frame, "dropping recvd frames");
+                counts.release_data_frame(data.payload.len());
             }
         }
     }
 
     /// Handle a connection-level error
-    pub fn handle_error(&mut self, err: &ProtoError, stream: &mut Stream) {
+    pub fn handle_error(
+        &mut self,
+        err: &ProtoError,
+        stream: &mut Stream,
+        counts: &mut Counts,
+    ) {
         // Receive an error
         stream.state.handle_error(err);
-        self.clear_stream_queue(stream);
+        if stream.is_pending_complete {
+            self.clear_stream_queue(stream, counts);
+        }
 
         // If a receiver is waiting, notify it
         stream.notify_recv();
@@ -797,9 +821,14 @@ impl Recv {
     // called only when EOS is received for a stream
     // server - move streams from pending_complete to pending_accept
     // client - pop pending_complete and notify the client for current stream
-    fn move_from_pending_complete(&mut self, stream: &mut Ptr, role: &Role) {
+    fn move_from_pending_complete(
+        &mut self,
+        stream: &mut Ptr,
+        counts: &mut Counts,
+    ) {
         let span = span!(Level::TRACE, "move from pending complete| ");
         let _enter = span.enter();
+        let role = counts.role();
 
         while let Some(mut stream) =
             self.pending_complete
@@ -811,7 +840,7 @@ impl Recv {
             if role.is_server() {
                 if stream.state.is_remote_reset() {
                     trace!("remote reset dropping frames| {:?}", stream.id);
-                    self.clear_stream_queue(&mut stream);
+                    self.clear_stream_queue(&mut stream, counts);
                 } else {
                     trace!("moved to pending accept| {:?}", stream.id);
                     self.pending_accept.push(&mut stream);
@@ -1042,20 +1071,22 @@ fn process_remaining_frames<T>(
                 unreachable!("header already popped")
             }
             Event::Data(data) => {
-                counts.release_data_frame(data.len());
+                if data.is_budgeted {
+                    counts.release_data_frame(data.payload.len());
+                }
                 let buf = body.get_or_insert_with(|| {
                     let capacity = stream
                         .content_length()
                         .map(|size| size as usize)
                         // assume atleast two data frames of same size
                         // are received
-                        .unwrap_or_else(|| data.len() * 2);
+                        .unwrap_or_else(|| data.payload.len() * 2);
 
                     BytesMut::with_capacity(capacity)
                 });
 
-                buf.reserve(data.len());
-                buf.extend_from_slice(&data);
+                buf.reserve(data.payload.len());
+                buf.extend_from_slice(&data.payload);
             }
             Event::Trailers(header_map) => {
                 message.set_trailers(header_map);

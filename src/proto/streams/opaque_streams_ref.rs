@@ -119,10 +119,12 @@ impl Drop for OpaqueStreamRef {
             task.wake();
         }
 
-        // clear received buffer
-        actions
-            .recv
-            .clear_stream_queue(&mut stream);
+        // clear received buffer once no stream handle remains
+        if stream.ref_count == 0 {
+            actions
+                .recv
+                .clear_stream_queue(&mut stream, &mut me.counts);
+        }
 
         me.counts
             .transition(stream, |counts, stream| {

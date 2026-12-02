@@ -1,5 +1,5 @@
 use support::{prelude::*, util::yield_once};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 // Skipped
 // recv_next_stream_id_updated_by_malformed_headers
@@ -1516,6 +1516,134 @@ async fn consumed_small_data_frames_release_budget() {
                 Some(&b"a"[..])
             );
         }
+        drop(client);
+        conn.await.unwrap();
+    };
+
+    join(mock, h2).await;
+}
+
+#[tokio::test]
+async fn many_small_final_data_frames_do_not_exhaust_budget() {
+    support::trace_init!();
+
+    const NUM_STREAMS: u32 = 200;
+
+    let (io, mut srv) = mock::new();
+    let (buf_ready_tx, buf_ready_rx) = oneshot::channel();
+    let (done_tx, done_rx) = oneshot::channel();
+
+    let mock = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+
+        for i in 0..NUM_STREAMS {
+            let stream_id = 1 + i * 2;
+            srv.recv_frame(
+                frames::headers(stream_id)
+                    .request("GET", "https", "http2.akamai.com", "/")
+                    .eos(),
+            )
+            .await;
+        }
+
+        for i in 0..NUM_STREAMS {
+            let stream_id = 1 + i * 2;
+            srv.send_frame(frames::headers(stream_id).response(200))
+                .await;
+            srv.send_frame(frames::data(stream_id, "a").eos())
+                .await;
+        }
+
+        srv.ping_pong([1; 8]).await;
+        buf_ready_tx.send(()).unwrap();
+        done_rx.await.unwrap();
+    };
+
+    let h2 = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+        let mut responses = Vec::new();
+        for _ in 0..NUM_STREAMS {
+            responses.push(
+                client
+                    .send_request(build_test_request())
+                    .unwrap(),
+            );
+        }
+
+        // Drive the connection until all final DATA frames are buffered before
+        // awaiting any ResponseFuture.
+        conn.drive(buf_ready_rx).await.unwrap();
+
+        let mut received = Vec::new();
+        for response in responses {
+            let resp = response.await.unwrap();
+            assert_eq!(resp.status(), &StatusCode::OK);
+            assert_eq!(resp.body_as_ref().map(|b| &b[..]), Some(&b"a"[..]));
+            received.push(resp);
+        }
+        assert_eq!(received.len(), NUM_STREAMS as usize);
+
+        done_tx.send(()).unwrap();
+        drop(client);
+        conn.await.unwrap();
+    };
+
+    join(mock, h2).await;
+}
+
+#[tokio::test]
+async fn dropping_buffered_data_frames_releases_budget() {
+    support::trace_init!();
+
+    const NUM_STREAMS: u32 = 200;
+
+    let (io, mut srv) = mock::new();
+    let (ready_tx, mut ready_rx) = mpsc::unbounded_channel();
+    let (done_tx, done_rx) = oneshot::channel();
+
+    let mock = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+
+        for i in 0..NUM_STREAMS {
+            let stream_id = 1 + i * 2;
+            srv.recv_frame(
+                frames::headers(stream_id)
+                    .request("GET", "https", "http2.akamai.com", "/")
+                    .eos(),
+            )
+            .await;
+            srv.send_frame(frames::headers(stream_id).response(409))
+                .await;
+            srv.send_frame(frames::data(stream_id, "a")).await;
+            srv.send_frame(frames::data(stream_id, "b").eos())
+                .await;
+            srv.ping_pong([1; 8]).await;
+            ready_tx.send(()).unwrap();
+        }
+
+        done_rx.await.unwrap();
+    };
+
+    let h2 = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+
+        for _ in 0..NUM_STREAMS {
+            let response = client
+                .send_request(build_test_request())
+                .unwrap();
+            conn.drive(ready_rx.recv()).await.unwrap();
+            drop(response);
+        }
+
+        done_tx.send(()).unwrap();
         drop(client);
         conn.await.unwrap();
     };

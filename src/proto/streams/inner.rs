@@ -102,15 +102,18 @@ impl Inner {
         let actions = &mut self.actions;
         let mut send_buffer = send_buffer.inner.lock().unwrap();
         let send_buffer = &mut *send_buffer;
-        let role = self.counts.role();
 
         self.counts
             .transition(stream, |counts, stream| {
+                let is_end_stream = frame.is_end_stream();
                 let payload_len = frame.payload().len();
                 let mut res = actions
                     .recv
-                    .recv_data(frame, stream, &role);
-                if res.is_ok() {
+                    .recv_data(frame, stream, counts);
+                // A stream can receive at most one final DATA frame, so it
+                // cannot be used to create unbounded framing overhead on that
+                // stream.
+                if res.is_ok() && !is_end_stream {
                     res = counts
                         .record_data_frame(payload_len)
                         .map_err(|_| {
@@ -233,7 +236,7 @@ impl Inner {
                     }
                     actions
                         .recv
-                        .recv_trailers(frame, stream, &role)
+                        .recv_trailers(frame, stream, counts)
                 };
                 actions.reset_on_recv_stream_err(
                     send_buffer,
@@ -445,7 +448,7 @@ impl Inner {
                     // notify receivers
                     actions
                         .recv
-                        .handle_error(&err, &mut *stream);
+                        .handle_error(&err, &mut *stream, counts);
                     // clear pending buffer
                     actions
                         .send
@@ -542,7 +545,7 @@ impl Inner {
                 // notify receivers
                 actions
                     .recv
-                    .handle_error(&err, &mut *stream);
+                    .handle_error(&err, &mut *stream, counts);
                 // TODO: should reclaim capacity ?
                 // clear pending buffer
                 actions
