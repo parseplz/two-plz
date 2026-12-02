@@ -873,13 +873,13 @@ async fn recv_too_big_headers() {
     let srv_fut = async move {
         let settings = srv
             .assert_client_handshake_with_settings(
-                frames::settings().max_header_list_size(10),
+                frames::settings().max_header_list_size(40),
             )
             .await;
         assert_frame_eq(
             settings,
             frames::settings()
-                .max_header_list_size(10)
+                .max_header_list_size(40)
                 .disable_push(),
         );
 
@@ -911,7 +911,7 @@ async fn recv_too_big_headers() {
 
     let client_fut = async move {
         let (mut conn, mut client) = ClientBuilder::new()
-            .max_header_list_size(10)
+            .max_header_list_size(40)
             .handshake(io)
             .await
             .expect("handshake");
