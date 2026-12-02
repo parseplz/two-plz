@@ -1,8 +1,8 @@
 use crate::{
     frame,
     proto::{
-        DEFAULT_DATA_FRAME_BUDGET, DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD,
-        config::ConnectionConfig, streams::store::Ptr,
+        DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD, config::ConnectionConfig,
+        streams::store::Ptr,
     },
     role::Role,
 };
@@ -75,7 +75,7 @@ pub struct Counts {
     /// lifetime of the connection.
     num_local_error_reset_streams: usize,
 
-    /// Credit for receiving DATA frames without excessive framing overhead.
+    /// connection-level budget for DATA framing overhead.
     data_frame_budget: Budget,
 }
 
@@ -102,7 +102,7 @@ impl Counts {
             num_local_error_reset_streams: 0,
             max_remote_reset_streams: config.remote_reset_stream_max,
             num_remote_reset_streams: 0,
-            data_frame_budget: Budget::new(DEFAULT_DATA_FRAME_BUDGET),
+            data_frame_budget: Budget::new(config.data_frame_budget),
         }
     }
 
@@ -342,7 +342,7 @@ impl Drop for Counts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::Settings;
+    use crate::{frame::Settings, proto::DEFAULT_DATA_FRAME_BUDGET};
     use std::time::Duration;
 
     fn counts() -> Counts {
@@ -358,6 +358,7 @@ mod tests {
                 peer_settings: Settings::default(),
                 max_recv_buffer_size: 0,
                 spa_tracker: None,
+                data_frame_budget: DEFAULT_DATA_FRAME_BUDGET,
             },
         )
     }

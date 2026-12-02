@@ -31,4 +31,9 @@ pub struct ConnectionConfig {
 
     /// single packet attack
     pub spa_tracker: Option<SpaTracker>,
+
+    /// connection-level budget (in bytes) for DATA framing overhead.
+    ///
+    /// Default 25600 bytes
+    pub data_frame_budget: usize,
 }

@@ -3,8 +3,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::proto::config::ConnectionConfig;
 use crate::proto::{
-    DEFAULT_LOCAL_RESET_COUNT_MAX, DEFAULT_REMOTE_RESET_COUNT_MAX,
-    DEFAULT_RESET_STREAM_MAX, DEFAULT_RESET_STREAM_SECS,
+    DEFAULT_DATA_FRAME_BUDGET, DEFAULT_LOCAL_RESET_COUNT_MAX,
+    DEFAULT_REMOTE_RESET_COUNT_MAX, DEFAULT_RESET_STREAM_MAX,
+    DEFAULT_RESET_STREAM_SECS,
 };
 use crate::role::Role;
 use crate::spa::Mode;
@@ -65,6 +66,11 @@ pub struct Builder<R> {
 
     /// Max recv body size limit
     pub max_recv_buffer_size: usize,
+
+    /// connection-level budget for DATA framing overhead.
+    ///
+    /// When this gets exhausted, we issue a GOAWAY with `ENHANCE_YOUR_CALM`.
+    pub data_frame_budget: usize,
 }
 
 impl<R> Default for Builder<R>
@@ -94,6 +100,7 @@ where
             settings,
             role: R::role_opts(),
             max_recv_buffer_size: usize::MAX,
+            data_frame_budget: DEFAULT_DATA_FRAME_BUDGET,
         }
     }
 
@@ -301,6 +308,26 @@ where
         self
     }
 
+    /// HTTP/2 flow control limits DATA payload bytes, but it does not limit the number of frames carrying those bytes.
+    /// A peer could fragment data into many tiny frames, causing disproportionate memory usage from queued events and
+    /// slab entries while remaining within the flow-control windows.
+    ///
+    /// This set a connection-level budget for DATA framing overhead. Small frames consume budget according
+    /// to the difference between their payload length and the approximate cost of a buffered event.
+    /// Larger frames replenish the budget, up to its original limit. When the application consumes a queued small frame,
+    /// its buffering charge is also returned.
+    ///
+    /// Non-final DATA frames with an empty decoded payload are discarded after their flow-control accounting is handled.
+    /// Because they are never exposed to the application, their budget is not returned.
+    ///
+    /// Exhausting the budget closes the connection with ENHANCE_YOUR_CALM.
+    ///
+    /// Default 25600 bytes
+    pub fn data_frame_budget(mut self, budget: usize) -> Self {
+        self.data_frame_budget = budget;
+        self
+    }
+
     /// Starts an HTTP/2 connection.
     ///
     /// For clients, this returns after the connection preface and initial
@@ -347,6 +374,7 @@ where
                 .take_spa_mode()
                 .map(Into::into),
             max_recv_buffer_size: self.max_recv_buffer_size,
+            data_frame_budget: self.data_frame_budget,
         }
     }
 }

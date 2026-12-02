@@ -513,8 +513,9 @@ pub fn queue_body_trailer(
 mod tests {
     use super::*;
     use crate::proto::{
-        DEFAULT_LOCAL_RESET_COUNT_MAX, DEFAULT_REMOTE_RESET_COUNT_MAX,
-        DEFAULT_RESET_STREAM_MAX, DEFAULT_RESET_STREAM_SECS,
+        DEFAULT_DATA_FRAME_BUDGET, DEFAULT_LOCAL_RESET_COUNT_MAX,
+        DEFAULT_REMOTE_RESET_COUNT_MAX, DEFAULT_RESET_STREAM_MAX,
+        DEFAULT_RESET_STREAM_SECS,
     };
     use bytes::BytesMut;
     use futures::StreamExt;
@@ -534,6 +535,7 @@ mod tests {
             peer_settings: Settings::default(),
             max_recv_buffer_size: usize::MAX,
             spa_tracker: None,
+            data_frame_budget: DEFAULT_DATA_FRAME_BUDGET,
         }
     }
 
