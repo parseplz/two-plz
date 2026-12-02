@@ -1693,3 +1693,66 @@ async fn scheduled_reset_with_excess_buffered_data_is_cleaned_up() {
 
     join(srv_fut, client_fut).await;
 }
+
+#[tokio::test]
+async fn window_updates_include_max_padded_length() {
+    support::trace_init!();
+
+    const PAD_LEN: usize = 255;
+    const PAYLOAD_LEN: usize = 16_384 - (PAD_LEN + 1);
+    let mut payload = Vec::with_capacity(PAYLOAD_LEN + PAD_LEN + 1);
+    payload.push(PAD_LEN as u8);
+    payload.extend_from_slice(&[b'z'; PAYLOAD_LEN][..]);
+    payload.extend_from_slice(&[b'0'; PAD_LEN][..]);
+
+    let (io, mut srv) = mock::new();
+
+    let client_fut = async move {
+        let (conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+
+        let request = build_test_request();
+        let resp_fut = client.send_request(request).unwrap();
+
+        join(async move { conn.await.expect("client") }, async move {
+            let resp = resp_fut.await.expect("response");
+            assert_eq!(resp.status(), &StatusCode::OK);
+            let body = resp.body_as_ref().unwrap();
+            assert_eq!(body.len(), PAYLOAD_LEN * 4);
+            assert!(body.iter().all(|&b| b == b'z'));
+        })
+        .await;
+    };
+
+    let srv_fut = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+        srv.send_frame(frames::headers(1).response(200))
+            .await;
+        srv.send_frame(frames::data(1, &payload[..]).padded())
+            .await;
+        srv.send_frame(frames::data(1, &payload[..]).padded())
+            .await;
+        // 2 * (16_128 + 255 + 1) = 32_768 >= 32_767
+        srv.recv_frame(frames::window_update(0, 32_768))
+            .await;
+        srv.recv_frame(frames::window_update(1, 32_768))
+            .await;
+        srv.send_frame(frames::data(1, &payload[..]).padded())
+            .await;
+        srv.send_frame(frames::data(1, &payload[..]).padded().eos())
+            .await;
+        srv.recv_frame(frames::window_update(0, 32_768))
+            .await;
+    };
+
+    join(srv_fut, client_fut).await;
+}
