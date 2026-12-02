@@ -250,8 +250,24 @@ impl Send {
             return;
         }
 
-        // Clear all pending outbound frames.
-        self.clear_stream_queue(buffer, stream);
+        // If the stream hasn't been opened yet (its initial HEADERS are still
+        // sitting in `pending_open`/`pending_send`), clearing the queue would
+        // drop those HEADERS and let a RST_STREAM become the first frame on an
+        // idle stream. Keep only the initial HEADERS so the stream opens,
+        // drop any queued body/trailers, and then send the reset.
+        if stream.is_pending_open {
+            let initial_headers = stream.pending_send.pop_front(buffer);
+            self.clear_stream_queue(buffer, stream);
+            if let Some(frame) = initial_headers {
+                debug_assert!(matches!(frame, Frame::Headers(_)));
+                stream
+                    .pending_send
+                    .push_back(buffer, frame);
+            }
+        } else {
+            // Clear all pending outbound frames.
+            self.clear_stream_queue(buffer, stream);
+        }
 
         // add reset to the send queue
         trace!("send reset| {:?}", stream.id);

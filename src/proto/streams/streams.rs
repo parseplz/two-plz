@@ -451,3 +451,88 @@ pub fn queue_body_trailer(
             .push_back(send_buffer, frame.into());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::{
+        DEFAULT_LOCAL_RESET_COUNT_MAX, DEFAULT_REMOTE_RESET_COUNT_MAX,
+        DEFAULT_RESET_STREAM_MAX, DEFAULT_RESET_STREAM_SECS,
+    };
+    use bytes::BytesMut;
+    use futures::StreamExt;
+    use header_plz::{Method, uri::Uri};
+    use std::{future::poll_fn, time::Duration};
+
+    fn test_config() -> ConnectionConfig {
+        ConnectionConfig {
+            initial_connection_window_size: None,
+            local_max_error_reset_streams: Some(DEFAULT_LOCAL_RESET_COUNT_MAX),
+            local_reset_stream_max: DEFAULT_RESET_STREAM_MAX,
+            remote_reset_stream_max: DEFAULT_REMOTE_RESET_COUNT_MAX,
+            reset_stream_duration: Duration::from_secs(
+                DEFAULT_RESET_STREAM_SECS,
+            ),
+            local_settings: Settings::default(),
+            peer_settings: Settings::default(),
+            max_recv_buffer_size: usize::MAX,
+            spa_tracker: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn reset_before_headers_reaches_peer_without_headers() {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let mut client_codec = Codec::new(client_io);
+        let mut server_codec: Codec<_, Bytes> = Codec::new(server_io);
+
+        let mut streams = Streams::new(Role::Client, test_config());
+        let uri = Uri::builder()
+            .scheme("https")
+            .authority("example.com")
+            .path("/")
+            .build()
+            .unwrap();
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .body(BytesMut::from(&b"hello"[..]))
+            .build();
+
+        let stream_ref = streams.send_request(req, false).unwrap();
+        let stream_id = stream_ref.stream_id();
+
+        assert!(
+            streams
+                .send_reset(stream_id, Reason::INTERNAL_ERROR)
+                .is_ok()
+        );
+
+        poll_fn(|cx| streams.poll_complete(cx, &mut client_codec))
+            .await
+            .unwrap();
+
+        drop(stream_ref);
+        streams.recv_eof(true).unwrap();
+        drop(streams);
+        drop(client_codec);
+
+        match server_codec.next().await {
+            Some(Ok(Frame::Headers(h))) => {
+                assert_eq!(h.stream_id(), stream_id);
+                assert!(!h.is_end_stream());
+            }
+            other => panic!("expected initial HEADERS, got {:?}", other),
+        }
+
+        match server_codec.next().await {
+            Some(Ok(Frame::Reset(rst))) => {
+                assert_eq!(rst.stream_id(), stream_id);
+                assert_eq!(rst.reason(), Reason::INTERNAL_ERROR);
+            }
+            other => panic!("expected RST_STREAM, got {:?}", other),
+        }
+
+        assert!(server_codec.next().await.is_none());
+    }
+}
