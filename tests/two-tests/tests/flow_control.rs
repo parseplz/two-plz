@@ -1594,3 +1594,102 @@ async fn goaway_ignores_data_but_returns_connection_capacity() {
         join(client, srv).await;
     }
 }
+
+#[tokio::test]
+async fn scheduled_reset_with_buffered_data_sends_rst() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+
+    let srv_fut = async move {
+        let settings = srv
+            .assert_client_handshake_with_settings(
+                frames::settings().initial_window_size(0),
+            )
+            .await;
+        assert_default_settings!(settings);
+
+        srv.recv_frame(frames::headers(1).request(
+            "POST",
+            "https",
+            "example.com",
+            "/",
+        ))
+        .await;
+        srv.send_frame(frames::headers(1).response(200).eos())
+            .await;
+
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            srv.recv_frame(frames::reset(1).cancel()),
+        )
+        .await
+        .expect("RST_STREAM not received within 5s");
+    };
+
+    let client_fut = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+        let mut req = build_test_request_post("example.com");
+        req.set_body(BytesMut::zeroed(10));
+        let resp_fut = client.send_request(req).unwrap();
+        let resp = conn.drive(resp_fut).await.unwrap();
+        assert_eq!(resp.status(), &StatusCode::OK);
+        drop(resp);
+        conn.await.unwrap();
+    };
+
+    join(srv_fut, client_fut).await;
+}
+
+#[tokio::test]
+async fn scheduled_reset_with_excess_buffered_data_is_cleaned_up() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+
+    let srv_fut = async move {
+        let _ = srv.assert_client_handshake().await;
+        srv.recv_frame(frames::headers(1).request(
+            "POST",
+            "https",
+            "example.com",
+            "/",
+        ))
+        .await;
+        srv.recv_frame(frames::data(1, vec![0; 16_384]))
+            .await;
+        srv.recv_frame(frames::data(1, vec![0; 16_384]))
+            .await;
+        srv.recv_frame(frames::data(1, vec![0; 16_384]))
+            .await;
+        srv.recv_frame(frames::data(1, vec![0; 16_383]))
+            .await;
+        srv.send_frame(frames::window_update(0, 65_535))
+            .await;
+        srv.send_frame(frames::headers(1).response(200).eos())
+            .await;
+        srv.recv_frame(frames::reset(1).cancel())
+            .await;
+    };
+
+    let client_fut = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+        let mut req = build_test_request_post("example.com");
+        req.set_body(BytesMut::zeroed(65_535 + 1_000));
+        let resp_fut = client.send_request(req).unwrap();
+        let resp = conn.drive(resp_fut).await.unwrap();
+        assert_eq!(resp.status(), &StatusCode::OK);
+        drop(resp);
+        drop(client);
+        tokio::time::timeout(Duration::from_secs(5), conn)
+            .await
+            .expect("connection did not shut down within 5s")
+            .unwrap();
+    };
+
+    join(srv_fut, client_fut).await;
+}

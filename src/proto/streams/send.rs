@@ -871,6 +871,19 @@ impl Send {
 
                 let frame = match stream.pending_send.pop_front(buffer) {
                     Some(Frame::Data(frame)) => {
+                        if let Some(reason) =
+                            stream.state.get_scheduled_reset()
+                            && reason != Reason::NO_ERROR
+                        {
+                            // Discard buffered DATA for non-NO_ERROR resets
+                            // so the `None` arm can emit RST_STREAM without
+                            // waiting on flow-control capacity.
+                            self.clear_stream_queue(buffer, &mut stream);
+                            self.reclaim_all_capacity(&mut stream, counts);
+                            self.pending_send.push(&mut stream);
+                            continue;
+                        }
+
                         if let Some(frame) = self.pop_data_frame(
                             buffer,
                             &mut stream,

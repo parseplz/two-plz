@@ -535,4 +535,77 @@ mod tests {
 
         assert!(server_codec.next().await.is_none());
     }
+
+    #[tokio::test]
+    async fn scheduled_non_no_error_reset_discards_buffered_data() {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let mut client_codec = Codec::new(client_io);
+        let mut server_codec: Codec<_, Bytes> = Codec::new(server_io);
+
+        let mut peer_settings = Settings::default();
+        peer_settings.set_initial_window_size(Some(0));
+        let mut config = test_config();
+        config.peer_settings = peer_settings;
+
+        let mut streams = Streams::new(Role::Client, config);
+        let uri = Uri::builder()
+            .scheme("https")
+            .authority("example.com")
+            .path("/")
+            .build()
+            .unwrap();
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .body(BytesMut::from(&b"hello"[..]))
+            .build();
+
+        let stream_ref = streams.send_request(req, false).unwrap();
+        let stream_id = stream_ref.stream_id();
+
+        poll_fn(|cx| streams.poll_complete(cx, &mut client_codec))
+            .await
+            .unwrap();
+
+        {
+            let mut me = streams.inner.lock().unwrap();
+            let me = &mut *me;
+            let stream = me.store.find_mut(&stream_id).unwrap();
+            me.counts.transition(stream, |counts, stream| {
+                me.actions.send.schedule_implicit_reset(
+                    stream,
+                    Reason::PROTOCOL_ERROR,
+                    counts,
+                    &mut me.actions.task,
+                );
+            });
+        }
+
+        poll_fn(|cx| streams.poll_complete(cx, &mut client_codec))
+            .await
+            .unwrap();
+
+        drop(stream_ref);
+        streams.recv_eof(true).unwrap();
+        drop(streams);
+        drop(client_codec);
+
+        match server_codec.next().await {
+            Some(Ok(Frame::Headers(h))) => {
+                assert_eq!(h.stream_id(), stream_id);
+                assert!(!h.is_end_stream());
+            }
+            other => panic!("expected initial HEADERS, got {:?}", other),
+        }
+
+        match server_codec.next().await {
+            Some(Ok(Frame::Reset(rst))) => {
+                assert_eq!(rst.stream_id(), stream_id);
+                assert_eq!(rst.reason(), Reason::PROTOCOL_ERROR);
+            }
+            other => panic!("expected RST_STREAM, got {:?}", other),
+        }
+
+        assert!(server_codec.next().await.is_none());
+    }
 }
