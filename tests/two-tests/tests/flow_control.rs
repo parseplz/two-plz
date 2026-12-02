@@ -261,6 +261,127 @@ async fn stream_error_release_connection_capacity() {
 }
 
 #[tokio::test]
+async fn padded_data_stream_error_releases_connection_capacity() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+
+    // Padded EOS frame: 1 byte pad_len + 16378 bytes data + 5 bytes padding.
+    // flow_controlled_len = 16384, payload (data only) = 16378.
+    let mut padded_eos = vec![0u8; 16_384];
+    padded_eos[0] = 5;
+
+    let srv_fut = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+        // Wrong content-length triggers a stream error on the padded EOS frame.
+        srv.send_frame(
+            frames::headers(1)
+                .response(200)
+                .field("content-length", &*(16_384 * 3).to_string()),
+        )
+        .await;
+        srv.send_frame(frames::data(1, vec![0; 16_384]))
+            .await;
+        srv.send_frame(frames::data(1, &padded_eos[..]).padded().eos())
+            .await;
+        // 16384 + 16384 = 32768 crosses the 32767 threshold, whereas omitting
+        // the 6 padding bytes (32762) would not emit WINDOW_UPDATE.
+        srv.recv_frame(frames::window_update(0, 16_384 * 2))
+            .await;
+        srv.recv_frame(frames::reset(1).protocol_error())
+            .await;
+    };
+
+    let client_fut = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+        let request = build_test_request();
+        let resp_fut = client.send_request(request).unwrap();
+        let err = conn.drive(resp_fut).await.expect_err("body");
+        assert!(err.err().is_reset());
+        assert!(err.err().is_library());
+        assert_eq!(err.err().reason(), Some(Reason::PROTOCOL_ERROR));
+        drop(client);
+        conn.await.expect("client");
+    };
+
+    join(srv_fut, client_fut).await;
+}
+
+#[tokio::test]
+async fn padded_data_on_forgotten_stream_releases_connection_capacity() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+    let (drop_tx, drop_rx) = tokio::sync::oneshot::channel();
+
+    // Padded frame: 1 byte pad_len + 16378 bytes data + 5 bytes padding.
+    // flow_controlled_len = 16384, payload (data only) = 16378.
+    let mut padded = vec![0u8; 16_384];
+    padded[0] = 5;
+
+    let srv_fut = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+        srv.send_frame(frames::headers(1).response(200))
+            .await;
+        srv.send_frame(frames::data(1, vec![0; 16_384]))
+            .await;
+        srv.ping_pong([0; 8]).await;
+        drop_tx.send(()).unwrap();
+        srv.recv_frame(frames::reset(1).cancel())
+            .await;
+        // Wait for the reset to expire so the stream is forgotten.
+        idle_ms(50).await;
+        srv.ping_pong([1; 8]).await;
+        // Stream 1 has been evicted. Send a padded DATA frame for it.
+        srv.send_frame(frames::data(1, &padded[..]).padded().eos())
+            .await;
+        // Released capacity must cover both frames using their full
+        // flow_controlled_len (16384 * 2 = 32768).
+        srv.recv_frame(frames::window_update(0, 16_384 * 2))
+            .await;
+        srv.recv_frame(frames::reset(1).stream_closed())
+            .await;
+    };
+
+    let client_fut = async move {
+        let (conn, mut client) = ClientBuilder::new()
+            .reset_stream_duration(Duration::from_millis(10))
+            .handshake(io)
+            .await
+            .unwrap();
+
+        let req = async {
+            let request = build_test_request();
+            let resp = client.send_request(request).unwrap();
+            drop_rx.await.unwrap();
+            drop(resp);
+        };
+
+        let mut conn = Box::pin(async move { conn.await.expect("client") });
+        conn.drive(req).await;
+        conn.await;
+        drop(client);
+    };
+
+    join(srv_fut, client_fut).await;
+}
+
+#[tokio::test]
 async fn stream_close_by_send_reset_frame_releases_capacity() {
     support::trace_init!();
 

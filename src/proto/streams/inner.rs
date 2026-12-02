@@ -82,7 +82,7 @@ impl Inner {
                     .is_forgotten_stream(&self.counts.role(), id)
                 {
                     trace!("forgotten stream");
-                    let sz = frame.payload().len();
+                    let sz = frame.flow_controlled_len();
                     // This should have been enforced at the codec::FramedRead
                     // layer, so this is just a sanity check.
                     assert!(sz <= MAX_WINDOW_SIZE as usize);
