@@ -15,6 +15,7 @@ use crate::{
         streams::{
             inner::Inner,
             opaque_streams_ref::OpaqueStreamRef,
+            send::Send,
             send_buffer::SendBuffer,
             store::{Ptr, Resolve},
             streams::queue_body_trailer,
@@ -104,6 +105,13 @@ impl StreamRef {
                 task.wake()
             }
             return Err(UserError::InactiveStreamId);
+        }
+
+        // Trailers are carried in a HEADERS frame and must reject RFC 9113
+        // §8.2.2 connection-specific headers before transitioning stream state
+        // so a rejected call leaves the stream able to send valid trailers.
+        if let Some(trailers) = response.trailers() {
+            Send::check_headers(trailers)?;
         }
 
         let mut send_buffer = self.send_buffer.inner.lock().unwrap();

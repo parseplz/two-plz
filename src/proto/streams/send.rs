@@ -201,7 +201,7 @@ impl Send {
         Ok(())
     }
 
-    fn check_headers(fields: &HeaderMap) -> Result<(), UserError> {
+    pub(crate) fn check_headers(fields: &HeaderMap) -> Result<(), UserError> {
         // 8.1.2.2. Connection-Specific Header Fields
         if fields.has_key(const_headers::CONNECTION)
             || fields.has_key(const_headers::TRANSFER_ENCODING)

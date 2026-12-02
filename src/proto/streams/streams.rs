@@ -15,6 +15,7 @@ use crate::{
             buffer::Buffer,
             inner::Inner,
             opaque_streams_ref::OpaqueStreamRef,
+            send::Send,
             send_buffer::SendBuffer,
             store::{Ptr, Resolve},
             stream::Stream,
@@ -84,6 +85,12 @@ impl Streams<Bytes> {
         if me.counts.role().is_server() {
             // Servers cannot open streams. PushPromise must first be reserved.
             return Err(UserError::UnexpectedFrameType.into());
+        }
+
+        // Trailers are carried in a HEADERS frame and must reject RFC 9113
+        // §8.2.2 connection-specific headers before opening a stream ID.
+        if let Some(trailers) = request.trailers() {
+            Send::check_headers(trailers)?;
         }
 
         let stream_id = me.actions.send.open()?;
