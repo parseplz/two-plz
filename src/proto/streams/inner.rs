@@ -148,6 +148,11 @@ impl Inner {
 
         let stream = self.store.resolve(key);
 
+        if stream.is_pending_open {
+            error!("recv_headers| received frame on idle stream {:?}", id);
+            return Err(ProtoError::library_go_away(Reason::PROTOCOL_ERROR));
+        }
+
         if stream.state.is_local_error() {
             // Locally reset streams must ignore frames "for some time".
             // This is because the remote may have sent trailers before
@@ -320,6 +325,11 @@ impl Inner {
             }
         };
 
+        if stream.is_pending_open {
+            error!("recv_reset| received frame on idle stream {:?}", id);
+            return Err(ProtoError::library_go_away(Reason::PROTOCOL_ERROR));
+        }
+
         let mut send_buffer = send_buffer.inner.lock().unwrap();
         let send_buffer = &mut *send_buffer;
         let actions = &mut self.actions;
@@ -464,6 +474,16 @@ impl Inner {
             // The remote may send window updates for streams that the local now
             // considers closed. It's ok...
             if let Some(mut stream) = self.store.find_mut(&id) {
+                if stream.is_pending_open {
+                    error!(
+                        "recv_window_update| received frame on idle stream {:?}",
+                        id
+                    );
+                    return Err(ProtoError::library_go_away(
+                        Reason::PROTOCOL_ERROR,
+                    ));
+                }
+
                 let res = self
                     .actions
                     .send

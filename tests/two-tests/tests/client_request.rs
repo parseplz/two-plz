@@ -2184,3 +2184,85 @@ async fn client_request_empty_body_new() {
 
     join(srv_fut, client_fut).await;
 }
+
+/// RFC 9113 S5.1: "Receiving any frame other than HEADERS or PRIORITY on a
+/// stream in [idle] state MUST be treated as a connection error of type
+/// PROTOCOL_ERROR."
+#[tokio::test]
+async fn frame_on_pending_open_stream_is_conn_error() {
+    support::trace_init!();
+
+    for scenario in 0..5u8 {
+        let (io, mut srv) = mock::new();
+        let (open_tx, open_rx) = tokio::sync::oneshot::channel();
+        let (queued_tx, queued_rx) = tokio::sync::oneshot::channel();
+
+        let srv_fut = async move {
+            let settings = srv
+                .assert_client_handshake_with_settings(
+                    frames::settings().max_concurrent_streams(1),
+                )
+                .await;
+            assert_default_settings!(settings);
+
+            // Receive stream 1 HEADERS before queuing stream 3.
+            srv.recv_frame(
+                frames::headers(1)
+                    .request("GET", "https", "http2.akamai.com", "/")
+                    .eos(),
+            )
+            .await;
+            open_tx.send(()).unwrap();
+            queued_rx.await.unwrap();
+
+            // Send a frame targeting stream 3, whose HEADERS haven't been
+            // transmitted since it's pending. This is illegal.
+            match scenario {
+                0 => {
+                    srv.send_frame(frames::reset(3).reason(Reason::NO_ERROR))
+                        .await
+                }
+                1 => {
+                    srv.send_frame(frames::reset(3).reason(Reason::CANCEL))
+                        .await
+                }
+                2 => srv.send_frame(frames::window_update(3, 1024)).await,
+                3 => {
+                    srv.send_frame(frames::headers(3).response(200).eos())
+                        .await
+                }
+                4 => srv.send_frame(frames::data(3, &b"hello"[..])).await,
+                _ => unreachable!(),
+            }
+
+            // Client responds with GOAWAY(PROTOCOL_ERROR).
+            srv.recv_frame(frames::go_away(0).protocol_error())
+                .await;
+        };
+
+        let client_fut = async move {
+            let (mut conn, mut client) = ClientBuilder::new()
+                .handshake(io)
+                .await
+                .unwrap();
+
+            // Stream 1 fills the concurrent slot.
+            let req1 = build_test_request();
+            let _resp1 = client.send_request(req1).unwrap();
+            conn.drive(open_rx).await.unwrap();
+
+            // Stream 3 is queued in pending_open.
+            let req3 = build_test_request();
+            let _resp3 = client.send_request(req3).unwrap();
+            queued_tx.send(()).unwrap();
+
+            // Connection error propagates to conn.
+            let err = conn.await.expect_err("connection error");
+            assert!(err.is_go_away());
+            assert!(err.is_library());
+            assert_eq!(err.reason(), Some(Reason::PROTOCOL_ERROR));
+        };
+
+        join(srv_fut, client_fut).await;
+    }
+}
