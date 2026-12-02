@@ -1,9 +1,40 @@
 use crate::{
     frame,
-    proto::{config::ConnectionConfig, streams::store::Ptr},
+    proto::{
+        DEFAULT_DATA_FRAME_BUDGET, DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD,
+        config::ConnectionConfig, streams::store::Ptr,
+    },
     role::Role,
 };
 use tracing::{Level, span, trace};
+
+#[derive(Debug)]
+struct Budget {
+    available: usize,
+    max: usize,
+}
+
+#[derive(Debug)]
+pub(super) struct BudgetExhausted;
+
+impl Budget {
+    fn new(max: usize) -> Self {
+        Budget {
+            available: max,
+            max,
+        }
+    }
+
+    fn consume(&mut self, amount: usize) -> Result<(), BudgetExhausted> {
+        self.available =
+            self.available.checked_sub(amount).ok_or(BudgetExhausted)?;
+        Ok(())
+    }
+
+    fn replenish(&mut self, amount: usize) {
+        self.available = self.available.saturating_add(amount).min(self.max);
+    }
+}
 
 #[derive(Debug)]
 pub struct Counts {
@@ -43,6 +74,9 @@ pub struct Counts {
     /// Total number of locally reset streams due to protocol error across the
     /// lifetime of the connection.
     num_local_error_reset_streams: usize,
+
+    /// Credit for receiving DATA frames without excessive framing overhead.
+    data_frame_budget: Budget,
 }
 
 impl Counts {
@@ -68,6 +102,31 @@ impl Counts {
             num_local_error_reset_streams: 0,
             max_remote_reset_streams: config.remote_reset_stream_max,
             num_remote_reset_streams: 0,
+            data_frame_budget: Budget::new(DEFAULT_DATA_FRAME_BUDGET),
+        }
+    }
+
+    /// Records the framing overhead of a DATA frame.
+    pub(super) fn record_data_frame(
+        &mut self,
+        payload_len: usize,
+    ) -> Result<(), BudgetExhausted> {
+        if payload_len < DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD {
+            self.data_frame_budget
+                .consume(DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD - payload_len)
+        } else {
+            self.data_frame_budget
+                .replenish(payload_len - DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD);
+            Ok(())
+        }
+    }
+
+    /// Releases the framing overhead of a DATA frame that is no longer
+    /// buffered internally.
+    pub(super) fn release_data_frame(&mut self, payload_len: usize) {
+        if payload_len < DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD {
+            self.data_frame_budget
+                .replenish(DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD - payload_len);
         }
     }
 
@@ -276,6 +335,69 @@ impl Drop for Counts {
 
         if !thread::panicking() {
             debug_assert!(!self.has_streams());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::Settings;
+    use std::time::Duration;
+
+    fn counts() -> Counts {
+        Counts::new(
+            Role::Server,
+            &ConnectionConfig {
+                initial_connection_window_size: None,
+                local_max_error_reset_streams: None,
+                local_reset_stream_max: 0,
+                remote_reset_stream_max: 0,
+                reset_stream_duration: Duration::ZERO,
+                local_settings: Settings::default(),
+                peer_settings: Settings::default(),
+                max_recv_buffer_size: 0,
+                spa_tracker: None,
+            },
+        )
+    }
+
+    #[test]
+    fn budget_is_bounded() {
+        let mut budget = Budget::new(10);
+
+        budget.consume(4).unwrap();
+        budget.replenish(20);
+        assert_eq!(budget.available, 10);
+    }
+
+    #[test]
+    fn budget_reports_exhaustion_without_underflowing() {
+        let mut budget = Budget::new(10);
+
+        budget.consume(10).unwrap();
+        assert!(budget.consume(1).is_err());
+        assert_eq!(budget.available, 0);
+    }
+
+    #[test]
+    fn good_sized_data_frames_do_not_exhaust_budget() {
+        let mut counts = counts();
+
+        for _ in 0..1_000_000 {
+            counts
+                .record_data_frame(DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn consumed_small_data_frames_do_not_exhaust_budget() {
+        let mut counts = counts();
+
+        for _ in 0..1_000_000 {
+            counts.record_data_frame(1).unwrap();
+            counts.release_data_frame(1);
         }
     }
 }

@@ -159,7 +159,11 @@ impl Recv {
     }
 
     // ===== Request =====
-    pub fn take_request(&mut self, stream: &mut Ptr) -> Request {
+    pub fn take_request(
+        &mut self,
+        stream: &mut Ptr,
+        counts: &mut Counts,
+    ) -> Request {
         let mut request = match stream
             .pending_recv
             .pop_front(&mut self.buffer)
@@ -170,7 +174,7 @@ impl Recv {
                 stream.id
             ),
         };
-        process_remaining_frames(&mut request, stream, &mut self.buffer);
+        process_remaining_frames(&mut request, stream, &mut self.buffer, counts);
         request
     }
 
@@ -267,11 +271,15 @@ impl Recv {
         // increment current buffer length
         stream.curr_buf_len += frame.payload().len();
 
-        // Push the frame onto the recv buffer
-        let event = Event::Data(frame.into_payload());
-        stream
-            .pending_recv
-            .push_back(&mut self.buffer, event);
+        // An empty DATA frame without END_STREAM has no effect on the HTTP
+        // message; flow-control accounting still runs below, so only skip
+        // buffering an event that would never be returned to the user.
+        if !frame.payload().is_empty() || is_eos {
+            let event = Event::Data(frame.into_payload());
+            stream
+                .pending_recv
+                .push_back(&mut self.buffer, event);
+        }
 
         // Check if the buffer is too large
         if stream.curr_buf_len > self.max_recv_buf_limit {
@@ -922,14 +930,15 @@ impl Recv {
         &mut self,
         cx: &Context,
         stream: &mut Ptr,
+        counts: &mut Counts,
     ) -> Poll<Result<Response, PartialResponse>> {
         if stream.state.is_recv_end_stream() {
-            let response = take_response(stream, &mut self.buffer)?;
+            let response = take_response(stream, &mut self.buffer, counts)?;
             Poll::Ready(Ok(response))
         } else {
             if let Err(e) = stream.state.ensure_recv_open() {
                 let mut inner_result =
-                    match take_response(stream, &mut self.buffer) {
+                    match take_response(stream, &mut self.buffer, counts) {
                         Ok(response) => {
                             PartialResponse::new(Some(response), e)
                         }
@@ -988,14 +997,16 @@ impl Recv {
     pub(crate) fn take_partial_response(
         &mut self,
         stream: &mut Ptr<'_>,
+        counts: &mut Counts,
     ) -> Option<Response> {
-        take_response(stream, &mut self.buffer).ok()
+        take_response(stream, &mut self.buffer, counts).ok()
     }
 }
 
 fn take_response(
     stream: &mut Ptr,
     buffer: &mut Buffer<Event>,
+    counts: &mut Counts,
 ) -> Result<Response, PartialResponse> {
     let mut response = loop {
         match stream.pending_recv.pop_front(buffer) {
@@ -1014,7 +1025,7 @@ fn take_response(
             }
         }
     };
-    process_remaining_frames(&mut response, stream, buffer);
+    process_remaining_frames(&mut response, stream, buffer, counts);
     Ok(response)
 }
 
@@ -1022,6 +1033,7 @@ fn process_remaining_frames<T>(
     message: &mut Message<T>,
     stream: &mut Ptr,
     buffer: &mut Buffer<Event>,
+    counts: &mut Counts,
 ) {
     let mut body: Option<BytesMut> = None;
     while let Some(event) = stream.pending_recv.pop_front(buffer) {
@@ -1030,6 +1042,7 @@ fn process_remaining_frames<T>(
                 unreachable!("header already popped")
             }
             Event::Data(data) => {
+                counts.release_data_frame(data.len());
                 let buf = body.get_or_insert_with(|| {
                     let capacity = stream
                         .content_length()

@@ -48,7 +48,7 @@ impl StreamRef {
         let mut stream = me.store.resolve(self.opaque.key);
         me.actions
             .recv
-            .take_request(&mut stream)
+            .take_request(&mut stream, &mut me.counts)
     }
 
     pub fn send_informational_headers(

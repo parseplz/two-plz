@@ -45,7 +45,7 @@ impl OpaqueStreamRef {
         let mut stream = me.store.resolve(self.key);
         me.actions
             .recv
-            .poll_response(cx, &mut stream)
+            .poll_response(cx, &mut stream, &mut me.counts)
     }
 
     pub fn poll_informational(
@@ -66,7 +66,7 @@ impl OpaqueStreamRef {
         let mut stream = me.store.resolve(self.key);
         me.actions
             .recv
-            .take_partial_response(&mut stream)
+            .take_partial_response(&mut stream, &mut me.counts)
     }
 }
 

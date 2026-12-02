@@ -106,9 +106,21 @@ impl Inner {
 
         self.counts
             .transition(stream, |counts, stream| {
-                let res = actions
+                let payload_len = frame.payload().len();
+                let mut res = actions
                     .recv
                     .recv_data(frame, stream, &role);
+                if res.is_ok() {
+                    res = counts
+                        .record_data_frame(payload_len)
+                        .map_err(|_| {
+                            tracing::debug!("too many small DATA frames");
+                            ProtoError::library_go_away_data(
+                                Reason::ENHANCE_YOUR_CALM,
+                                "too_many_data_frames",
+                            )
+                        });
+                }
                 if let Err(e) = res.as_ref() {
                     error!("{:?}", e);
                 }

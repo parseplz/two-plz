@@ -1291,3 +1291,234 @@ async fn assert_recv_end_stream_survives_reset(reset_reason: Reason) {
 
     join(srv_fut, client_fut).await;
 }
+
+#[tokio::test]
+async fn recv_ignores_empty_data_without_end_stream() {
+    support::trace_init!();
+
+    let (io, mut srv) = mock::new();
+
+    let mock = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+        srv.send_frame(frames::headers(1).response(200))
+            .await;
+        for _ in 0..49 {
+            srv.send_frame(frames::data(1, "")).await;
+        }
+        for _ in 0..50 {
+            srv.send_frame(frames::data(1, [1, 0]).padded())
+                .await;
+        }
+        srv.send_frame(frames::data(1, "hello").eos())
+            .await;
+    };
+
+    let h2 = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+        let response = client
+            .send_request(build_test_request())
+            .unwrap();
+        let response = conn.drive(response).await.unwrap();
+
+        assert_eq!(
+            response.body_as_ref().map(|b| &b[..]),
+            Some(&b"hello"[..])
+        );
+        drop(client);
+        conn.await.unwrap();
+    };
+
+    join(mock, h2).await;
+}
+
+#[tokio::test]
+async fn too_many_empty_data_frames_sends_goaway() {
+    support::trace_init!();
+
+    let (io, mut srv) = mock::new();
+
+    let mock = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+        srv.send_frame(frames::headers(1).response(200))
+            .await;
+
+        for _ in 0..101 {
+            srv.send_frame(frames::data(1, "")).await;
+        }
+
+        srv.recv_frame(frames::go_away(0).calm().data("too_many_data_frames"))
+            .await;
+    };
+
+    let h2 = async move {
+        let (conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+        let _response = client
+            .send_request(build_test_request())
+            .unwrap();
+        let err = conn.await.unwrap_err();
+        assert_eq!(err.reason(), Some(Reason::ENHANCE_YOUR_CALM));
+    };
+
+    join(mock, h2).await;
+}
+
+#[tokio::test]
+async fn too_many_padded_empty_data_frames_sends_goaway() {
+    support::trace_init!();
+
+    let (io, mut srv) = mock::new();
+
+    let mock = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+        srv.send_frame(frames::headers(1).response(200))
+            .await;
+
+        // One byte describing the padding length followed by one byte of
+        // padding leaves an empty application payload after decoding.
+        for _ in 0..101 {
+            srv.send_frame(frames::data(1, [1, 0]).padded())
+                .await;
+        }
+
+        srv.recv_frame(frames::go_away(0).calm().data("too_many_data_frames"))
+            .await;
+    };
+
+    let h2 = async move {
+        let (conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+        let _response = client
+            .send_request(build_test_request())
+            .unwrap();
+        let err = conn.await.unwrap_err();
+        assert_eq!(err.reason(), Some(Reason::ENHANCE_YOUR_CALM));
+    };
+
+    join(mock, h2).await;
+}
+
+#[tokio::test]
+async fn too_many_small_data_frames_sends_goaway() {
+    support::trace_init!();
+
+    let (io, mut srv) = mock::new();
+
+    let mock = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+        srv.send_frame(frames::headers(1).response(200))
+            .await;
+
+        for _ in 0..50 {
+            srv.send_frame(frames::data(1, "a")).await;
+        }
+
+        // A good-sized frame replenishes some of the budget.
+        srv.send_frame(frames::data(1, vec![0; 2048]))
+            .await;
+
+        // One-byte frames still impose almost all of the overhead of an empty
+        // frame. Even after replenishment, the 101st frame exhausts the
+        // bounded budget.
+        for _ in 0..101 {
+            srv.send_frame(frames::data(1, "a")).await;
+        }
+
+        srv.recv_frame(frames::go_away(0).calm().data("too_many_data_frames"))
+            .await;
+    };
+
+    let h2 = async move {
+        let (conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+        let _response = client
+            .send_request(build_test_request())
+            .unwrap();
+        let err = conn.await.unwrap_err();
+        assert_eq!(err.reason(), Some(Reason::ENHANCE_YOUR_CALM));
+    };
+
+    join(mock, h2).await;
+}
+
+#[tokio::test]
+async fn consumed_small_data_frames_release_budget() {
+    support::trace_init!();
+
+    let (io, mut srv) = mock::new();
+
+    let mock = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+        for id in (1..=250).step_by(2) {
+            srv.recv_frame(
+                frames::headers(id)
+                    .request("GET", "https", "http2.akamai.com", "/")
+                    .eos(),
+            )
+            .await;
+            srv.send_frame(frames::headers(id).response(200))
+                .await;
+            srv.send_frame(frames::data(id, "a").eos())
+                .await;
+        }
+    };
+
+    let h2 = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+        for _ in 0..125 {
+            let response = client
+                .send_request(build_test_request())
+                .unwrap();
+            let response = conn.drive(response).await.unwrap();
+            assert_eq!(
+                response.body_as_ref().map(|b| &b[..]),
+                Some(&b"a"[..])
+            );
+        }
+        drop(client);
+        conn.await.unwrap();
+    };
+
+    join(mock, h2).await;
+}
