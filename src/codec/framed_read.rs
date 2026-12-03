@@ -213,6 +213,7 @@ fn decode_frame(
                 &mut payload,
                 decoder.max_header_list_size,
                 &mut decoder.hpack,
+                is_end_headers,
             ) {
                 Ok(_) => {},
                 Err(frame::Error::Hpack(hpack::DecoderError::NeedMore(_))) if !is_end_headers => {},
@@ -412,6 +413,7 @@ fn decode_frame(
                 &mut partial.buf,
                 decoder.max_header_list_size,
                 &mut decoder.hpack,
+                is_end_headers,
             ) {
                 Ok(_) => {}
                 Err(frame::Error::Hpack(hpack::DecoderError::NeedMore(_)))
@@ -529,13 +531,14 @@ impl Continuable {
         src: &mut BytesMut,
         max_header_list_size: usize,
         decoder: &mut hpack::Decoder,
+        end_headers: bool,
     ) -> Result<(), frame::Error> {
         match *self {
             Continuable::Headers(ref mut h) => {
-                h.load_hpack(src, max_header_list_size, decoder)
+                h.load_hpack(src, max_header_list_size, decoder, end_headers)
             }
             Continuable::PushPromise(ref mut p) => {
-                p.load_hpack(src, max_header_list_size, decoder)
+                p.load_hpack(src, max_header_list_size, decoder, end_headers)
             }
         }
     }
