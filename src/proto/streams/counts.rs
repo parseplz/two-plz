@@ -1,8 +1,10 @@
 use crate::{
     frame,
     proto::{
-        DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD, MAX_RECV_EMPTY_DATA_FRAMES,
-        config::ConnectionConfig, streams::store::Ptr,
+        DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD, DEFAULT_RESET_STREAM_MAX,
+        MAX_RECV_EMPTY_DATA_FRAMES, MIN_DEFAULT_RESET_STREAM_MAX,
+        RESET_STREAM_LIMIT_MULTIPLIER, config::ConnectionConfig,
+        streams::store::Ptr,
     },
     role::Role,
 };
@@ -85,6 +87,19 @@ pub struct Counts {
 
 impl Counts {
     pub fn new(role: Role, config: &ConnectionConfig) -> Self {
+        let max_local_reset_streams =
+            config.local_reset_stream_max.unwrap_or_else(|| {
+                config
+                    .local_settings
+                    .max_concurrent_streams()
+                    .map(|max| {
+                        (max as usize)
+                            .saturating_mul(RESET_STREAM_LIMIT_MULTIPLIER)
+                            .max(MIN_DEFAULT_RESET_STREAM_MAX)
+                    })
+                    .unwrap_or(DEFAULT_RESET_STREAM_MAX)
+            });
+
         Counts {
             role,
             max_send_streams: config
@@ -99,7 +114,7 @@ impl Counts {
                 .map(|v| v as usize)
                 .unwrap_or(usize::MAX),
             num_recv_streams: 0,
-            max_local_reset_streams: config.local_reset_stream_max,
+            max_local_reset_streams,
             num_local_reset_streams: 0,
             max_local_error_reset_streams: config
                 .local_max_error_reset_streams,
@@ -357,7 +372,7 @@ mod tests {
             &ConnectionConfig {
                 initial_connection_window_size: None,
                 local_max_error_reset_streams: None,
-                local_reset_stream_max: 0,
+                local_reset_stream_max: Some(0),
                 remote_reset_stream_max: 0,
                 reset_stream_duration: Duration::ZERO,
                 local_settings: Settings::default(),

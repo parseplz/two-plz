@@ -537,7 +537,7 @@ mod tests {
         ConnectionConfig {
             initial_connection_window_size: None,
             local_max_error_reset_streams: Some(DEFAULT_LOCAL_RESET_COUNT_MAX),
-            local_reset_stream_max: DEFAULT_RESET_STREAM_MAX,
+            local_reset_stream_max: Some(DEFAULT_RESET_STREAM_MAX),
             remote_reset_stream_max: DEFAULT_REMOTE_RESET_COUNT_MAX,
             reset_stream_duration: Duration::from_secs(
                 DEFAULT_RESET_STREAM_SECS,

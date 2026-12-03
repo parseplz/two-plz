@@ -14,7 +14,7 @@ pub struct ConnectionConfig {
     pub local_max_error_reset_streams: Option<usize>,
 
     /// Maximum number of locally reset streams to keep at a time.
-    pub local_reset_stream_max: usize,
+    pub local_reset_stream_max: Option<usize>,
 
     /// Maximum number of remote reset streams to keep at a time.
     pub remote_reset_stream_max: usize,

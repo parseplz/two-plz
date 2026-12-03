@@ -4,7 +4,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use crate::proto::config::ConnectionConfig;
 use crate::proto::{
     DEFAULT_LOCAL_RESET_COUNT_MAX, DEFAULT_REMOTE_RESET_COUNT_MAX,
-    DEFAULT_RESET_STREAM_MAX, DEFAULT_RESET_STREAM_SECS, DataFrameBudget,
+    DEFAULT_RESET_STREAM_SECS, DataFrameBudget,
 };
 use crate::role::Role;
 use crate::spa::Mode;
@@ -53,7 +53,7 @@ pub struct Builder<R> {
     pub reset_stream_duration: Duration,
 
     /// Maximum number of locally reset streams to keep at a time.
-    pub local_reset_stream_max: usize,
+    pub local_reset_stream_max: Option<usize>,
 
     /// Maximum number of remote reset streams to keep at a time.
     pub remote_reset_stream_max: usize,
@@ -90,7 +90,7 @@ where
         settings.set_enable_push(false);
         Builder {
             initial_connection_window_size: None,
-            local_reset_stream_max: DEFAULT_RESET_STREAM_MAX,
+            local_reset_stream_max: None,
             local_max_error_reset_streams: Some(DEFAULT_LOCAL_RESET_COUNT_MAX),
             remote_reset_stream_max: DEFAULT_REMOTE_RESET_COUNT_MAX,
             reset_stream_duration: Duration::from_secs(
@@ -212,9 +212,13 @@ where
     /// received for that stream will result in a connection level protocol
     /// error, forcing the connection to terminate.
     ///
-    /// The default value is currently 50.
+    /// If unset, this limit currently defaults to a value based on the
+    /// configured [maximum concurrent streams], or a larger fixed value
+    /// if that setting is also unset.
+    ///
+    /// [maximum concurrent streams]: Self::max_concurrent_streams
     pub fn max_concurrent_reset_streams(mut self, max: usize) -> Self {
-        self.local_reset_stream_max = max;
+        self.local_reset_stream_max = Some(max);
         self
     }
 
