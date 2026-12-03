@@ -343,9 +343,11 @@ where
                             ready!(
                                 self.streams
                                     .poll_complete(cx, &mut self.codec,)
-                            )?;
+                            )
+                            .map_err(|err| self.io_or_remote_go_away(err))?;
                             //// check for spa
-                            ready!(self.poll_spa(cx))?;
+                            ready!(self.poll_spa(cx))
+                                .map_err(|err| self.io_or_remote_go_away(err))?;
                             if self.can_go_away() {
                                 self.go_away_now(Reason::NO_ERROR);
                                 continue;
@@ -353,11 +355,17 @@ where
                             return Poll::Pending;
                         }
                     };
+                    if matches!(&result, Err(ProtoError::Io(..)))
+                        && let Some(err) = self.remote_go_away_if_idle()
+                    {
+                        return Poll::Ready(Err(err));
+                    }
                     self.handle_poll2_result(result)?
                 }
                 ConnectionState::Closing(reason, initiator) => {
                     trace!("closing after flush");
-                    ready!(self.codec.shutdown(cx))?;
+                    ready!(self.codec.shutdown(cx))
+                        .map_err(|err| self.io_or_remote_go_away(err))?;
                     self.state = ConnectionState::Closed(reason, initiator);
                 }
                 ConnectionState::Closed(reason, initiator) => {
@@ -617,6 +625,25 @@ where
             // important.
             (_, theirs) => Err(ProtoError::remote_go_away(debug_data, theirs)),
         }
+    }
+
+    fn remote_go_away_if_idle(&self) -> Option<ProtoError> {
+        let frame = self.error.as_ref()?;
+        if frame.reason() == Reason::NO_ERROR || self.streams.has_streams() {
+            return None;
+        }
+
+        // A later transport error should not hide the peer's shutdown reason
+        // once all streams have finished or been rejected by its GOAWAY.
+        Some(ProtoError::remote_go_away(
+            frame.debug_data().clone(),
+            frame.reason(),
+        ))
+    }
+
+    fn io_or_remote_go_away(&self, err: std::io::Error) -> ProtoError {
+        self.remote_go_away_if_idle()
+            .unwrap_or_else(|| err.into())
     }
 
     pub(crate) fn go_away_gracefully(&mut self) {
