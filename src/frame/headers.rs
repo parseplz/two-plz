@@ -366,6 +366,16 @@ pub fn parse_u64(src: &[u8]) -> Result<u64, ParseU64Error> {
     Ok(ret)
 }
 
+/// Returns all `content-length` header values present in `fields`.
+pub(crate) fn content_length_values(
+    fields: &HeaderMap,
+) -> impl Iterator<Item = &[u8]> {
+    fields
+        .iter()
+        .filter(|h| h.key_as_ref().eq_ignore_ascii_case(CONTENT_LENGTH))
+        .map(Hmap::value_as_ref)
+}
+
 // ===== impl PushPromise =====
 
 #[derive(Debug)]
@@ -403,10 +413,7 @@ impl PushPromise {
 
         // A promised request "that indicates the presence of a request body
         // MUST reset the promised stream with a stream error"
-        if let Some(content_length) = req
-            .headers()
-            .value_of_key(CONTENT_LENGTH)
-        {
+        for content_length in content_length_values(req.headers()) {
             let parsed_length = parse_u64(content_length);
             if parsed_length != Ok(0) {
                 return Err(InvalidContentLength(parsed_length));

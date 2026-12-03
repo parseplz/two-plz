@@ -1599,6 +1599,79 @@ async fn reject_non_zero_content_length_header_with_end_stream() {
 }
 
 #[tokio::test]
+async fn validate_multiple_content_length_headers() {
+    support::trace_init!();
+
+    for (method_str, method) in [("GET", Method::GET), ("HEAD", Method::HEAD)] {
+        for (values, valid) in &[
+            (["2", "2", "2"], true),
+            (["2", "02", "002"], true),
+            (["2", "3", "2"], false),
+            (["2", "2", "3"], false),
+            (["2", "2", "invalid"], false),
+            (["2", "2", "18446744073709551616"], false),
+        ] {
+            let (io, mut srv) = mock::new();
+            let srv = async move {
+                let settings = srv.assert_client_handshake().await;
+                assert_default_settings!(settings);
+                srv.recv_frame(
+                    frames::headers(1)
+                        .request(method_str, "https", "example.com", "/")
+                        .eos(),
+                )
+                .await;
+                let mut fields = HeaderMap::new();
+                for value in values {
+                    fields.insert("content-length", *value);
+                }
+                srv.send_frame(
+                    frames::headers(1)
+                        .response(200)
+                        .fields(fields),
+                )
+                .await;
+                if *valid {
+                    let body = if method_str == "HEAD" { "" } else { "ok" };
+                    srv.send_frame(frames::data(1, body).eos())
+                        .await;
+                } else {
+                    srv.recv_frame(frames::reset(1).protocol_error())
+                        .await;
+                }
+            };
+            let method = method.clone();
+            let h2 = async move {
+                let (mut conn, mut client) = ClientBuilder::new()
+                    .handshake(io)
+                    .await
+                    .unwrap();
+                let uri = Uri::builder()
+                    .authority("example.com")
+                    .scheme(Scheme::HTTPS)
+                    .build()
+                    .unwrap();
+                let request = Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .build();
+                let response = client.send_request(request).unwrap();
+                if *valid {
+                    let resp = conn.drive(response).await.unwrap();
+                    let expected = if method_str == "HEAD" { "" } else { "ok" };
+                    assert_eq!(resp.body_as_ref().unwrap(), expected);
+                } else {
+                    let err = conn.drive(response).await.unwrap_err();
+                    assert_eq!(err.err().reason(), Some(Reason::PROTOCOL_ERROR));
+                }
+                conn.await.expect("connection failed");
+            };
+            join(srv, h2).await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn early_hints() {
     support::trace_init!();
     let (io, mut srv) = mock::new();

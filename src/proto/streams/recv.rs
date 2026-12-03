@@ -334,9 +334,7 @@ impl Recv {
         }
 
         // parse the content length
-        if !stream.content_length.is_head() {
-            Self::parse_content_length(stream, &frame)?;
-        }
+        Self::parse_content_length(stream, &frame)?;
 
         let is_server = counts.role().is_server();
 
@@ -422,11 +420,10 @@ impl Recv {
         frame: &frame::Headers,
     ) -> Result<(), ProtoError> {
         use super::stream::ContentLength;
-        use header_plz::const_headers::CONTENT_LENGTH;
 
-        if let Some(content_length) = frame
-            .fields()
-            .value_of_key(CONTENT_LENGTH)
+        let mut first_content_length = None;
+        for content_length in
+            frame::headers::content_length_values(frame.fields())
         {
             let content_length = frame::headers::parse_u64(content_length)
                 .map_err(|e| {
@@ -437,6 +434,25 @@ impl Recv {
                     )
                 })?;
 
+            if let Some(first) = first_content_length {
+                if content_length != first {
+                    proto_err!(
+                        stream: "conflicting content-length headers; stream={:?}",
+                        stream.id
+                    );
+                    return Err(ProtoError::library_reset(
+                        stream.id,
+                        Reason::PROTOCOL_ERROR,
+                    ));
+                }
+            } else {
+                first_content_length = Some(content_length);
+            }
+        }
+
+        if let Some(content_length) =
+            first_content_length.filter(|_| !stream.content_length.is_head())
+        {
             stream.content_length =
                 ContentLength::Remaining(content_length, content_length);
             // END_STREAM on headers frame with non-zero content-length is
