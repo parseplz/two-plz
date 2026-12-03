@@ -185,11 +185,19 @@ pub(crate) fn frames_to_request(
 pub(crate) fn frames_to_response(
     pseudo: Pseudo,
     headers: HeaderMap,
-    _stream_id: StreamId,
+    stream_id: StreamId,
 ) -> Result<Response, ProtoError> {
     let mut b = Response::builder();
     if let Some(status) = pseudo.status {
         b = b.status(status.into());
+    } else {
+        // Every response must include :status (RFC 9113, section 8.3.2).
+        // https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3.2
+        proto_err!(stream: "missing :status; stream={:?}", stream_id);
+        return Err(ProtoError::library_reset(
+            stream_id,
+            Reason::PROTOCOL_ERROR,
+        ));
     }
     b = b.headers(headers);
     // safe to unwrap, status code error already checked in previous step
