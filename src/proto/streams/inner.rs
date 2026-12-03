@@ -183,10 +183,26 @@ impl Inner {
                         .recv_headers(frame, stream, counts)
                     {
                         Ok(()) => Ok(()),
-                        Err(RecvHeaderBlockError::Oversize(resp)) => {
+                        Err(RecvHeaderBlockError::Oversize) => {
                             error!("header oversized");
+                            // A frame is over size if the decoded header block
+                            // was bigger than SETTINGS_MAX_HEADER_LIST_SIZE.
+                            //
+                            // > A server that receives a larger header block
+                            // > than it is willing to handle can send an HTTP
+                            // > 431 (Request Header Fields Too Large) status
+                            // > code [RFC6585]. A client can discard responses
+                            // > that it cannot process.
                             // server => 431 error
-                            if let Some(resp) = resp {
+                            if role.is_server() {
+                                let mut resp = frame::Headers::new(
+                                    stream.id,
+                                    frame::headers::Pseudo::response(
+                                        header_plz::status::StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+                                    ),
+                                    header_plz::HeaderMap::new(),
+                                );
+                                resp.set_end_stream();
                                 let mut send_buffer =
                                     send_buffer.inner.lock().unwrap();
                                 let sent = actions.send.send_headers(

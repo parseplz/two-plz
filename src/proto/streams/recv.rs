@@ -33,12 +33,12 @@ use crate::{
 };
 
 #[derive(Debug)]
-pub(super) enum RecvHeaderBlockError<T> {
-    Oversize(T),
+pub(super) enum RecvHeaderBlockError {
+    Oversize,
     State(ProtoError),
 }
 
-impl<T> From<ProtoError> for RecvHeaderBlockError<T> {
+impl From<ProtoError> for RecvHeaderBlockError {
     fn from(err: ProtoError) -> Self {
         RecvHeaderBlockError::State(err)
     }
@@ -321,7 +321,7 @@ impl Recv {
         frame: frame::Headers,
         stream: &mut Ptr,
         counts: &mut Counts,
-    ) -> Result<(), RecvHeaderBlockError<Option<frame::Headers>>> {
+    ) -> Result<(), RecvHeaderBlockError> {
         let is_initial = stream.state.recv_open(&frame)?;
 
         if is_initial {
@@ -341,7 +341,8 @@ impl Recv {
         let is_server = counts.role().is_server();
 
         if frame.is_over_size() {
-            Self::ret_frame_oversize_err(is_initial, is_server, stream)?;
+            error!("frame is over size");
+            return Err(RecvHeaderBlockError::Oversize);
         }
 
         let stream_id = frame.stream_id();
@@ -456,41 +457,6 @@ impl Recv {
             }
         }
         Ok(())
-    }
-
-    #[inline(always)]
-    fn ret_frame_oversize_err(
-        is_initial: bool,
-        is_server: bool,
-        stream: &mut Ptr,
-    ) -> Result<(), RecvHeaderBlockError<Option<frame::Headers>>> {
-        // A frame is over size if the decoded header block was bigger than
-        // SETTINGS_MAX_HEADER_LIST_SIZE.
-        //
-        // > A server that receives a larger header block than it is willing
-        // > to handle can send an HTTP 431 (Request Header Fields Too
-        // > Large) status code [RFC6585]. A client can discard responses
-        // > that it cannot process.
-        //
-        // So, if role is a server, we'll send a 431. In either case,
-        // an error is recorded, which will send a REFUSED_STREAM,
-        // since we don't want any of the data frames either.
-        error!("frame is over size",);
-        // server
-        if is_server && is_initial {
-            let mut response = frame::Headers::new(
-                stream.id,
-                Pseudo::response(
-                    header_plz::status::StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
-                ),
-                HeaderMap::new(),
-            );
-            response.set_end_stream();
-            Err(RecvHeaderBlockError::Oversize(Some(response)))
-            // client
-        } else {
-            Err(RecvHeaderBlockError::Oversize(None))
-        }
     }
 
     #[inline(always)]
