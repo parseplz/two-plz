@@ -236,7 +236,7 @@ where
     /// received for that stream will result in a connection level protocol
     /// error, forcing the connection to terminate.
     ///
-    /// The default value is currently 1 second.
+    /// The default value is currently 5 seconds.
     pub fn reset_stream_duration(mut self, dur: Duration) -> Self {
         self.reset_stream_duration = dur;
         self
