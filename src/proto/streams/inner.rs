@@ -13,7 +13,7 @@ use crate::proto::{
         RecvOutcome, Store,
         action::Actions,
         counts::Counts,
-        recv::{Open, RecvHeaderBlockError},
+        recv::{DataFrameAccounting, Open, RecvHeaderBlockError},
         store::{Entry, Key, Resolve},
         stream::Stream,
     },
@@ -105,23 +105,33 @@ impl Inner {
             .transition(stream, |counts, stream| {
                 let is_end_stream = frame.is_end_stream();
                 let payload_len = frame.payload().len();
-                let mut res = actions
+                let res = actions
                     .recv
-                    .recv_data(frame, stream, counts);
-                // A stream can receive at most one final DATA frame, so it
-                // cannot be used to create unbounded framing overhead on that
-                // stream.
-                if res.is_ok() && !is_end_stream {
-                    res = counts
-                        .record_data_frame(payload_len)
-                        .map_err(|_| {
-                            tracing::debug!("too many small DATA frames");
-                            ProtoError::library_go_away_data(
-                                Reason::ENHANCE_YOUR_CALM,
-                                "too_many_data_frames",
+                    .recv_data(frame, stream, counts)
+                    .and_then(|accounting| {
+                        // Final DATA frames and empty frames using the
+                        // stream's allowance are exempt from the
+                        // connection-wide accounting.
+                        if !is_end_stream
+                            && matches!(
+                                accounting,
+                                DataFrameAccounting::Charge
                             )
-                        });
-                }
+                        {
+                            counts
+                                .record_data_frame(payload_len)
+                                .map_err(|_| {
+                                    tracing::debug!(
+                                        "too many small DATA frames"
+                                    );
+                                    ProtoError::library_go_away_data(
+                                        Reason::ENHANCE_YOUR_CALM,
+                                        "too_many_data_frames",
+                                    )
+                                })?;
+                        }
+                        Ok(())
+                    });
                 if let Err(e) = res.as_ref() {
                     error!("{:?}", e);
                 }

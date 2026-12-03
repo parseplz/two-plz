@@ -55,6 +55,11 @@ impl Open {
     }
 }
 
+pub(super) enum DataFrameAccounting {
+    Charge,
+    UseEmptyDataAllowance,
+}
+
 #[derive(Debug)]
 pub struct Recv {
     /// Holds frames that are waiting to be read
@@ -175,17 +180,22 @@ impl Recv {
                 stream.id
             ),
         };
-        process_remaining_frames(&mut request, stream, &mut self.buffer, counts);
+        process_remaining_frames(
+            &mut request,
+            stream,
+            &mut self.buffer,
+            counts,
+        );
         request
     }
 
     // ===== Data =====
-    pub fn recv_data(
+    pub(super) fn recv_data(
         &mut self,
         frame: frame::Data,
         stream: &mut Ptr,
         counts: &mut Counts,
-    ) -> Result<(), ProtoError> {
+    ) -> Result<DataFrameAccounting, ProtoError> {
         // could include padding
         let size = frame.flow_controlled_len();
         // This should have been enforced at the codec::FramedRead layer, so
@@ -211,7 +221,7 @@ impl Recv {
 
         if is_ignoring_frame {
             trace!("ignoring");
-            return Ok(());
+            return Ok(DataFrameAccounting::Charge);
         }
 
         if stream.recv_flow.window_size() < size {
@@ -273,18 +283,28 @@ impl Recv {
         stream.curr_buf_len += frame.payload().len();
 
         // An empty DATA frame without END_STREAM has no effect on the HTTP
-        // message; flow-control accounting still runs below, so only skip
-        // buffering an event that would never be returned to the user.
-        if !frame.payload().is_empty() || is_eos {
-            let is_budgeted = !is_eos;
-            let event = Event::Data(DataEvent {
-                payload: frame.into_payload(),
-                is_budgeted,
+        // message; flow-control accounting has already run, so there is no
+        // event to buffer.
+        if frame.payload().is_empty() && !is_eos {
+            return Ok(if std::mem::take(&mut stream.allow_empty_data) {
+                DataFrameAccounting::UseEmptyDataAllowance
+            } else {
+                DataFrameAccounting::Charge
             });
-            stream
-                .pending_recv
-                .push_back(&mut self.buffer, event);
         }
+
+        if !frame.payload().is_empty() {
+            stream.allow_empty_data = true;
+        }
+
+        let is_budgeted = !is_eos;
+        let event = Event::Data(DataEvent {
+            payload: frame.into_payload(),
+            is_budgeted,
+        });
+        stream
+            .pending_recv
+            .push_back(&mut self.buffer, event);
 
         // Check if the buffer is too large
         if stream.curr_buf_len > self.max_recv_buf_limit {
@@ -304,7 +324,7 @@ impl Recv {
             self.check_stream_window_update = Some(stream.key);
         }
         trace!("to check wu| {:?}", stream.id);
-        Ok(())
+        Ok(DataFrameAccounting::Charge)
     }
 
     // ===== Headers =====
@@ -954,7 +974,10 @@ impl Recv {
         cx: &Context,
         stream: &mut Ptr,
     ) -> Poll<Option<Result<Response, ProtoError>>> {
-        if let Some(event) = stream.pending_recv.pop_front(&mut self.buffer) {
+        if let Some(event) = stream
+            .pending_recv
+            .pop_front(&mut self.buffer)
+        {
             match event {
                 Event::Headers(PollMessage::Client(response)) => {
                     // Final response
