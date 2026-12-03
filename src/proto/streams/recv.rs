@@ -57,6 +57,7 @@ impl Open {
 
 pub(super) enum DataFrameAccounting {
     Charge,
+    Discarded,
     UseEmptyDataAllowance,
 }
 
@@ -221,7 +222,7 @@ impl Recv {
 
         if is_ignoring_frame {
             trace!("ignoring");
-            return Ok(DataFrameAccounting::Charge);
+            return Ok(DataFrameAccounting::Discarded);
         }
 
         if stream.recv_flow.window_size() < size {

@@ -1628,6 +1628,45 @@ async fn too_many_small_data_frames_sends_goaway() {
 }
 
 #[tokio::test]
+async fn discarded_small_data_frame_does_not_use_budget() {
+    support::trace_init!();
+
+    let (io, mut srv) = mock::new();
+
+    let mock = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+        srv.recv_frame(frames::reset(1).cancel()).await;
+        srv.send_frame(frames::headers(1).response(200))
+            .await;
+        srv.send_frame(frames::data(1, "a")).await;
+        srv.ping_pong([1; 8]).await;
+    };
+
+    let h2 = async move {
+        // No budget is needed for DATA that never enters the receive
+        // buffer.
+        let (mut conn, mut client) = ClientBuilder::new()
+            .data_frame_budget(0)
+            .handshake(io)
+            .await
+            .unwrap();
+        let req = async {
+            let response = client
+                .send_request(build_test_request())
+                .unwrap();
+            drop(response);
+        };
+
+        conn.drive(req).await;
+        conn.await.unwrap();
+        drop(client);
+    };
+
+    join(mock, h2).await;
+}
+
+#[tokio::test]
 async fn consumed_small_data_frames_release_budget() {
     support::trace_init!();
 

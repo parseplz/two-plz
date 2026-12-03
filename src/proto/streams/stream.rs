@@ -66,10 +66,6 @@ pub(crate) struct Stream {
     pub is_buf_limit_reached: bool,
     pub recv_flow: FlowControl,
     pub content_length: ContentLength,
-    /// When the RecvStream drop occurs, no data should be received.
-    /// TODO: why?
-    pub _is_recv: bool,
-
     /// Whether this stream can receive one empty DATA frame without
     /// END_STREAM without accruing a connection-wide strike. The
     /// allowance starts available, is spent by an eligible empty frame,
@@ -132,7 +128,6 @@ impl Stream {
             is_buf_limit_reached: false,
             recv_flow: FlowControl::new(init_recv_window),
             content_length: ContentLength::Omitted,
-            _is_recv: true,
             allow_empty_data: true,
             recv_task: None,
             is_polling_informational: false,
