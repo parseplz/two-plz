@@ -263,20 +263,21 @@ impl Streams<Bytes> {
             .go_away(last_processed_id);
     }
 
-    fn poll_buffer_step<T, F>(
+    fn poll_buffer_step<T, E, F>(
         &self,
         cx: &mut Context,
         dst: &mut Codec<T, Bytes>,
         mut buffer_step: F,
-    ) -> Poll<std::io::Result<()>>
+    ) -> Poll<Result<(), E>>
     where
         T: AsyncWrite + Unpin,
-        F: FnMut(&mut Inner, &mut Codec<T, Bytes>) -> BufferStatus,
+        E: From<std::io::Error>,
+        F: FnMut(&mut Inner, &mut Codec<T, Bytes>) -> Result<BufferStatus, E>,
     {
         loop {
             let status = {
                 let mut me = self.inner.lock().unwrap();
-                buffer_step(&mut me, dst)
+                buffer_step(&mut me, dst)?
             };
 
             match status {
@@ -295,7 +296,9 @@ impl Streams<Bytes> {
     where
         T: AsyncWrite + Unpin,
     {
-        self.poll_buffer_step(cx, dst, |me, dst| me.buffer_window_updates(dst))
+        self.poll_buffer_step(cx, dst, |me, dst| {
+            Ok(me.buffer_window_updates(dst))
+        })
     }
 
     pub fn recv_window_update(
@@ -390,12 +393,12 @@ impl Streams<Bytes> {
         &mut self,
         cx: &mut Context,
         dst: &mut Codec<T, Bytes>,
-    ) -> Poll<std::io::Result<()>>
+    ) -> Poll<Result<(), ProtoError>>
     where
         T: AsyncWrite + Unpin,
     {
         self.poll_buffer_step(cx, dst, |me, dst| {
-            me.actions.recv.send_pending_refusal(dst)
+            me.actions.recv.send_pending_refusal(dst, &mut me.counts)
         })
     }
 

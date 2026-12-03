@@ -905,20 +905,33 @@ impl Recv {
     pub(super) fn send_pending_refusal<T>(
         &mut self,
         dst: &mut Codec<T, Bytes>,
-    ) -> BufferStatus
+        counts: &mut Counts,
+    ) -> Result<BufferStatus, ProtoError>
     where
         T: tokio::io::AsyncWrite + Unpin,
     {
         if let Some(stream_id) = self.refused {
             if !dst.has_send_capacity() {
-                return BufferStatus::CodecFull;
+                return Ok(BufferStatus::CodecFull);
             }
+
+            if !counts.can_inc_num_local_error_resets() {
+                return Err(ProtoError::library_go_away_data(
+                    Reason::ENHANCE_YOUR_CALM,
+                    "too_many_internal_resets",
+                ));
+            }
+
+            // Create the RST_STREAM frame
             let frame = frame::Reset::new(stream_id, Reason::REFUSED_STREAM);
+
+            // Buffer the frame
             dst.buffer(frame.into())
                 .expect("invalid RST_STREAM frame");
+            counts.inc_num_local_error_resets();
         }
         self.refused = None;
-        BufferStatus::Complete
+        Ok(BufferStatus::Complete)
     }
 
     pub fn poll_response(
