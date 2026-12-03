@@ -699,40 +699,12 @@ async fn rst_stream_expires() {
     join(srv_fut, client_fut).await;
 }
 
-/*
-// TODO(support) - max_concurrent_reset_streams ?
-// #[tokio::test]
+#[tokio::test]
 async fn rst_stream_max() {
     support::trace_init!();
     let (io, mut srv) = mock::new();
-    let client_fut = async move {
-        let (conn, mut client) = ClientBuilder::new()
-            .max_concurrent_reset_streams(1)
-            .handshake(io)
-            .await
-            .unwrap();
-
-        let mut client_clone = client.clone();
-        let req1 = async move {
-            let request = build_test_request();
-            let resp = client_clone
-                .send_request(request)
-                .unwrap();
-            drop(resp);
-        };
-
-        let req2 = async move {
-            let request = build_test_request();
-            let resp = client.send_request(request).unwrap();
-            drop(resp);
-        };
-
-        let mut conn = Box::pin(async move {
-            conn.await.expect("client");
-        });
-        conn.drive(join(req1, req2)).await;
-        conn.await;
-    };
+    let (tx_headers, rx_headers) = oneshot::channel();
+    let (tx_rst1, rx_rst1) = oneshot::channel();
 
     let srv_fut = async move {
         let settings = srv.assert_client_handshake().await;
@@ -757,27 +729,53 @@ async fn rst_stream_max() {
             .await;
         srv.send_frame(frames::data(3, vec![0; 16]))
             .await;
+        tx_headers.send(()).unwrap();
         srv.recv_frame(frames::reset(1).cancel())
             .await;
+        tx_rst1.send(()).unwrap();
         srv.recv_frame(frames::reset(3).cancel())
             .await;
-        // sending frame after canceled!
-        // olders streams trump newer streams
-        // 1 is still being ignored
-        srv.send_frame(frames::data(1, vec![0; 16]).eos())
-            .await;
-        // ping pong to be sure of no goaway
-        srv.ping_pong([1; 8]).await;
-        // 3 has been evicted, will get a reset
+        // The most recently reset stream still has its grace period.
         srv.send_frame(frames::data(3, vec![0; 16]).eos())
             .await;
-        srv.recv_frame(frames::reset(3).stream_closed())
+        srv.ping_pong([1; 8]).await;
+        // The oldest reset stream has lost its grace period.
+        srv.send_frame(frames::data(1, vec![0; 16]).eos())
             .await;
+        srv.recv_frame(frames::reset(1).stream_closed())
+            .await;
+    };
+
+    let client_fut = async move {
+        let (conn, mut client) = ClientBuilder::new()
+            .max_concurrent_reset_streams(1)
+            .handshake(io)
+            .await
+            .unwrap();
+
+        let resp1 = client
+            .send_request(build_test_request())
+            .unwrap();
+        let resp2 = client
+            .send_request(build_test_request())
+            .unwrap();
+
+        let mut conn = Box::pin(async move {
+            conn.await.expect("client");
+        });
+        conn.drive(async move {
+            rx_headers.await.unwrap();
+            drop(resp1);
+            rx_rst1.await.unwrap();
+            drop(resp2);
+        })
+        .await;
+        conn.await;
+        drop(client);
     };
 
     join(srv_fut, client_fut).await;
 }
-*/
 
 #[tokio::test]
 async fn rst_while_closing() {

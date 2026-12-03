@@ -640,11 +640,10 @@ impl Send {
         counts: &mut Counts,
     ) {
         while let Some(mut stream) = self.pending_send.pop(store) {
-            let is_pending_reset = stream.is_pending_reset_expiration();
             if let Some(reason) = stream.state.get_scheduled_reset() {
                 stream.set_reset(reason, Initiator::Library);
             }
-            counts.transition_after(stream, is_pending_reset);
+            counts.transition_after(stream);
         }
     }
 
@@ -654,8 +653,7 @@ impl Send {
         counts: &mut Counts,
     ) {
         while let Some(stream) = self.pending_open.pop(store) {
-            let is_pending_reset = stream.is_pending_reset_expiration();
-            counts.transition_after(stream, is_pending_reset);
+            counts.transition_after(stream);
         }
     }
 
@@ -853,13 +851,9 @@ impl Send {
             {
                 let span = trace_span!("pop frame| ", ?stream.id);
                 let _ = span.enter();
-                // It's possible that this stream, besides having data to
-                // send, is also queued to send a reset, and thus is
-                // already in the queue to wait for "some time" after a
-                // reset.
-                //
-                // To be safe, we just always ask the stream.
-                let is_pending_reset = stream.is_pending_reset_expiration();
+                trace!(
+                    is_pending_reset = stream.is_pending_reset_expiration()
+                );
 
                 // local reference dropped
                 if stream.state.is_remote_reset()
@@ -931,7 +925,7 @@ impl Send {
                             // traversal through queue to remove, lets just
                             // ignore the stream here.
                             debug_assert!(stream.state.is_closed());
-                            counts.transition_after(stream, is_pending_reset);
+                            counts.transition_after(stream);
                             continue;
                         }
                     }
@@ -954,7 +948,7 @@ impl Send {
                     // have any more capacity.
                     self.pending_send.push(&mut stream);
                 }
-                counts.transition_after(stream, is_pending_reset);
+                counts.transition_after(stream);
                 return Some(frame);
             }
         }

@@ -218,7 +218,7 @@ impl Counts {
         self.max_local_reset_streams > self.num_local_reset_streams
     }
 
-    fn dec_num_reset_streams(&mut self) {
+    pub fn dec_num_reset_streams(&mut self) {
         assert!(self.num_local_reset_streams > 0);
         self.num_local_reset_streams -= 1;
     }
@@ -293,23 +293,16 @@ impl Counts {
     where
         F: FnOnce(&mut Self, &mut Ptr) -> U,
     {
-        // TODO(hyper): Does this need to be computed before performing the action?
-        let is_pending_reset = stream.is_pending_reset_expiration();
-
         // Run the action
         let ret = f(self, &mut stream);
 
-        self.transition_after(stream, is_pending_reset);
+        self.transition_after(stream);
 
         ret
     }
 
     // TODO(hyper): move this to macro?
-    pub fn transition_after(
-        &mut self,
-        mut stream: Ptr,
-        is_reset_counted: bool,
-    ) {
+    pub fn transition_after(&mut self, mut stream: Ptr) {
         let span =
             span!(Level::TRACE, "transition after|", "{:?}| ", stream.id);
         let _enter = span.enter();
@@ -318,9 +311,6 @@ impl Counts {
             if !stream.is_pending_reset_expiration() {
                 trace!("unlinked");
                 stream.unlink();
-                if is_reset_counted {
-                    self.dec_num_reset_streams();
-                }
             }
 
             if !stream.state.is_scheduled_reset() && stream.is_counted {
