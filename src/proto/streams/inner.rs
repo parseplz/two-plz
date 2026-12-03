@@ -10,7 +10,7 @@ use crate::proto::{
     config::ConnectionConfig,
     streams::{
         BufferStatus,
-        Store,
+        RecvOutcome, Store,
         action::Actions,
         counts::Counts,
         recv::{Open, RecvHeaderBlockError},
@@ -139,7 +139,7 @@ impl Inner {
         &mut self,
         send_buffer: &SendBuffer<Bytes>,
         frame: frame::Headers,
-    ) -> Result<(), ProtoError> {
+    ) -> Result<RecvOutcome, ProtoError> {
         let id = frame.stream_id();
         let span = span!(Level::TRACE, "recv headers| ", "{:?}| ", id);
         let _enter = span.enter();
@@ -149,13 +149,13 @@ impl Inner {
         // specified as part of GOAWAY should be ignored.
         if id > self.actions.recv.max_stream_id() {
             trace!("> max stream id| ignoring");
-            return Ok(());
+            return Ok(RecvOutcome::Processed);
         }
 
         // Insert stream in store
         let key = match self.insert_or_create(id, &role)? {
             Some(key) => key,
-            None => return Ok(()),
+            None => return Ok(RecvOutcome::Refused(id)),
         };
 
         let stream = self.store.resolve(key);
@@ -170,7 +170,7 @@ impl Inner {
             // This is because the remote may have sent trailers before
             // receiving the RST_STREAM frame.
             trace!("local_error");
-            return Ok(());
+            return Ok(RecvOutcome::Processed);
         }
 
         let actions = &mut self.actions;
@@ -258,7 +258,9 @@ impl Inner {
                     counts,
                     res,
                 )
-            })
+            })?;
+
+        Ok(RecvOutcome::Processed)
     }
 
     #[inline(always)]

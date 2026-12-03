@@ -33,6 +33,16 @@ use std::{
 use crate::frame::{Reason, Settings, StreamId};
 use crate::{proto::ProtoError, role::Role};
 
+/// Outcome of receiving a frame that can open a stream.
+#[derive(Debug)]
+#[must_use = "a refused stream must be reset by the connection"]
+pub(crate) enum RecvOutcome {
+    /// The frame was handled, including any intentional ignoring of it.
+    Processed,
+    /// The connection must send REFUSED_STREAM for this stream ID.
+    Refused(StreamId),
+}
+
 #[derive(Debug)]
 pub(crate) struct Streams<B> {
     /// Holds most of the connection and stream related state for processing
@@ -187,10 +197,11 @@ impl Streams<Bytes> {
     }
 
     // ===== Header =====
+    /// Reports whether the connection must refuse the stream opened by the peer.
     pub fn recv_header(
         &mut self,
         frame: frame::Headers,
-    ) -> Result<(), ProtoError> {
+    ) -> Result<RecvOutcome, ProtoError> {
         let mut me = self.inner.lock().unwrap();
         me.recv_headers(&self.send_buffer, frame)
     }
@@ -263,21 +274,20 @@ impl Streams<Bytes> {
             .go_away(last_processed_id);
     }
 
-    fn poll_buffer_step<T, E, F>(
+    fn poll_buffer_step<T, F>(
         &self,
         cx: &mut Context,
         dst: &mut Codec<T, Bytes>,
         mut buffer_step: F,
-    ) -> Poll<Result<(), E>>
+    ) -> Poll<std::io::Result<()>>
     where
         T: AsyncWrite + Unpin,
-        E: From<std::io::Error>,
-        F: FnMut(&mut Inner, &mut Codec<T, Bytes>) -> Result<BufferStatus, E>,
+        F: FnMut(&mut Inner, &mut Codec<T, Bytes>) -> BufferStatus,
     {
         loop {
             let status = {
                 let mut me = self.inner.lock().unwrap();
-                buffer_step(&mut me, dst)?
+                buffer_step(&mut me, dst)
             };
 
             match status {
@@ -296,9 +306,7 @@ impl Streams<Bytes> {
     where
         T: AsyncWrite + Unpin,
     {
-        self.poll_buffer_step(cx, dst, |me, dst| {
-            Ok(me.buffer_window_updates(dst))
-        })
+        self.poll_buffer_step(cx, dst, |me, dst| me.buffer_window_updates(dst))
     }
 
     pub fn recv_window_update(
@@ -389,17 +397,17 @@ impl Streams<Bytes> {
         self.send_buffer.is_empty()
     }
 
-    pub fn send_pending_refusal<T>(
-        &mut self,
-        cx: &mut Context,
-        dst: &mut Codec<T, Bytes>,
-    ) -> Poll<Result<(), ProtoError>>
-    where
-        T: AsyncWrite + Unpin,
-    {
-        self.poll_buffer_step(cx, dst, |me, dst| {
-            me.actions.recv.send_pending_refusal(dst, &mut me.counts)
-        })
+    /// Count a refused stream toward the local error reset limit.
+    pub fn count_pending_refusal(&mut self) -> Result<(), ProtoError> {
+        let mut me = self.inner.lock().unwrap();
+        if !me.counts.can_inc_num_local_error_resets() {
+            return Err(ProtoError::library_go_away_data(
+                Reason::ENHANCE_YOUR_CALM,
+                "too_many_internal_resets",
+            ));
+        }
+        me.counts.inc_num_local_error_resets();
+        Ok(())
     }
 
     /// Notify all streams that a connection-level error happened.

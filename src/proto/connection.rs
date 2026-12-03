@@ -10,8 +10,7 @@ use crate::proto::go_away::GoAway;
 use crate::proto::ping_pong::PingAction;
 use crate::proto::settings::SettingsAction;
 use crate::proto::settings::SettingsHandler;
-use crate::proto::streams::StreamRef;
-use crate::proto::streams::Streams;
+use crate::proto::streams::{RecvOutcome, StreamRef, Streams};
 use crate::role::Role;
 
 use bytes::Bytes;
@@ -75,6 +74,7 @@ pub struct Connection<T> {
     settings_handler: SettingsHandler,
     peer_preface_state: PeerPrefaceState,
     ping_handler: PingHandler,
+    pending_refusal: Option<StreamId>,
     goaway_handler: GoAway,
     role: Role,
     state: ConnectionState,
@@ -124,6 +124,7 @@ where
             peer_preface_state,
             ping_handler,
             goaway_handler: GoAway::new(),
+            pending_refusal: None,
             codec,
             role: role.clone(),
             span,
@@ -191,7 +192,16 @@ where
 
         match frame {
             Frame::Data(data) => self.streams.recv_data(data),
-            Frame::Headers(headers) => self.streams.recv_header(headers),
+            Frame::Headers(headers) => {
+                match self.streams.recv_header(headers)? {
+                    RecvOutcome::Processed => (),
+                    RecvOutcome::Refused(id) => {
+                        debug_assert!(self.pending_refusal.is_none());
+                        self.pending_refusal = Some(id);
+                    }
+                }
+                Ok(())
+            }
             Frame::Priority(_priority) => todo!(), // hyper
             Frame::Reset(reset) => self.streams.recv_reset(reset),
             Frame::Settings(settings) => self.recv_settings(settings),
@@ -563,10 +573,15 @@ where
             self.settings_handler
                 .poll_local_settings(cx, &mut self.codec)
         )?;
-        ready!(
-            self.streams
-                .send_pending_refusal(cx, &mut self.codec)
-        )?;
+        if let Some(id) = self.pending_refusal {
+            // Keep the refusal pending if making room requires socket progress.
+            ready!(self.codec.poll_ready(cx))?;
+            self.streams.count_pending_refusal()?;
+            self.codec
+                .buffer(frame::Reset::new(id, Reason::REFUSED_STREAM).into())
+                .expect("invalid RST_STREAM frame");
+            self.pending_refusal = None;
+        }
         ready!(
             self.streams
                 .poll_window_update(cx, &mut self.codec)

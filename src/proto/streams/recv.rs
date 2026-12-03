@@ -10,7 +10,6 @@ use http_plz::{Message, Request, Response};
 use tracing::{Level, error, span, trace, warn};
 
 use crate::{
-    Codec,
     codec::UserError,
     error::OpError,
     frame::{
@@ -21,7 +20,7 @@ use crate::{
         MAX_WINDOW_SIZE, ProtoError, WindowSize,
         config::ConnectionConfig,
         streams::{
-            BufferStatus, Store,
+            Store,
             buffer::Buffer,
             counts::Counts,
             flow_control::FlowControl,
@@ -91,9 +90,6 @@ pub struct Recv {
     /// Locally reset streams that should be reaped when they expire
     pending_reset_expired: Queue<NextResetExpire>,
 
-    /// Refused StreamId, this represents a frame that must be sent out.
-    refused: Option<StreamId>,
-
     /// How long locally reset streams should ignore received frames
     reset_duration: Duration,
 
@@ -151,7 +147,6 @@ impl Recv {
             reset_duration: config.reset_stream_duration,
             _is_push_enabled: false,
             is_extended_connect_protocol_enabled: false,
-            refused: None,
             check_connection_window_update: false,
             check_stream_window_update: None,
             max_recv_buf_limit: config.max_recv_buffer_size,
@@ -755,7 +750,6 @@ impl Recv {
         counts: &mut Counts,
         role: &Role,
     ) -> Result<Option<StreamId>, ProtoError> {
-        assert!(self.refused.is_none());
         role.ensure_can_open(id, mode)?;
         let next_id = self.next_stream_id()?;
         if id < next_id {
@@ -765,7 +759,6 @@ impl Recv {
         self.next_stream_id = id.next_id();
 
         if !counts.can_inc_num_recv_streams() {
-            self.refused = Some(id);
             return Ok(None);
         }
 
@@ -915,39 +908,6 @@ impl Recv {
                 counts.transition_after(stream, true);
             }
         }
-    }
-
-    // ===== Poll =====
-    pub(super) fn send_pending_refusal<T>(
-        &mut self,
-        dst: &mut Codec<T, Bytes>,
-        counts: &mut Counts,
-    ) -> Result<BufferStatus, ProtoError>
-    where
-        T: tokio::io::AsyncWrite + Unpin,
-    {
-        if let Some(stream_id) = self.refused {
-            if !dst.has_send_capacity() {
-                return Ok(BufferStatus::CodecFull);
-            }
-
-            if !counts.can_inc_num_local_error_resets() {
-                return Err(ProtoError::library_go_away_data(
-                    Reason::ENHANCE_YOUR_CALM,
-                    "too_many_internal_resets",
-                ));
-            }
-
-            // Create the RST_STREAM frame
-            let frame = frame::Reset::new(stream_id, Reason::REFUSED_STREAM);
-
-            // Buffer the frame
-            dst.buffer(frame.into())
-                .expect("invalid RST_STREAM frame");
-            counts.inc_num_local_error_resets();
-        }
-        self.refused = None;
-        Ok(BufferStatus::Complete)
     }
 
     pub fn poll_response(

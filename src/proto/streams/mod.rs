@@ -27,5 +27,5 @@ pub use recv::PartialResponse;
 pub(crate) use recv::Recv;
 pub(crate) use send::Send;
 pub(crate) use store::{Ptr, Resolve, Store};
-pub(crate) use streams::Streams;
+pub(crate) use streams::{RecvOutcome, Streams};
 pub(crate) use streams_ref::StreamRef;
