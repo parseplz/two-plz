@@ -911,9 +911,7 @@ async fn err_with_buffered_data() {
             .await
             .unwrap();
 
-        tokio::spawn(async move {
-            let _ = conn.await;
-        });
+        let conn = tokio::spawn(conn);
 
         let mut request = build_test_request_post("example.com");
         let body =
@@ -925,9 +923,14 @@ async fn err_with_buffered_data() {
             .expect("send_request");
         drop(client);
 
-        let res = resp.await;
-        assert!(res.is_err());
+        let res = resp.await.unwrap();
+        assert_eq!(res.status(), &StatusCode::NO_CONTENT);
         tx.send(()).unwrap();
+
+        let err = conn.await.unwrap().unwrap_err();
+        assert!(err.is_go_away());
+        assert!(err.is_library());
+        assert_eq!(err.reason(), Some(Reason::PROTOCOL_ERROR));
     };
 
     let srv_fut = async move {
@@ -950,6 +953,8 @@ async fn err_with_buffered_data() {
         rx.await.unwrap();
         srv.unbounded_bytes().await;
         srv.recv_frame(frames::data(1, vec![0; 16_384]))
+            .await;
+        srv.recv_frame(frames::go_away(0).protocol_error())
             .await;
     };
 
@@ -1290,6 +1295,102 @@ async fn assert_recv_end_stream_survives_reset(reset_reason: Reason) {
     };
 
     join(srv_fut, client_fut).await;
+}
+
+#[tokio::test]
+async fn recv_end_stream_survives_go_away() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+
+    let srv = async move {
+        let mut settings = frame::Settings::default();
+        settings.set_initial_window_size(Some(5));
+        let settings = srv
+            .assert_client_handshake_with_settings(settings)
+            .await;
+        assert_default_settings!(settings);
+        srv.recv_frame(frames::headers(1).request(
+            "POST",
+            "https",
+            "example.com",
+            "/",
+        ))
+        .await;
+        srv.recv_frame(frames::data(1, "hello"))
+            .await;
+        srv.send_frame(frames::headers(1).response(200).eos())
+            .await;
+        // last_stream_id 0 makes the GOAWAY close stream 1.
+        srv.send_frame(frames::go_away(0).reason(Reason::INTERNAL_ERROR))
+            .await;
+    };
+
+    let client = async move {
+        let (conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .expect("handshake");
+        let mut request = build_test_request_post("example.com");
+        request.set_body(BytesMut::from("helloworld"));
+        let response = client.send_request(request).unwrap();
+
+        // Process the GOAWAY before polling the response future.
+        let err = conn.await.unwrap_err();
+        assert!(err.is_go_away());
+        assert_eq!(err.reason(), Some(Reason::INTERNAL_ERROR));
+
+        let response = response.await.unwrap();
+        assert_eq!(response.status(), &StatusCode::OK);
+        assert!(response.body_as_ref().is_none());
+    };
+
+    join(srv, client).await;
+}
+
+#[tokio::test]
+async fn recv_end_stream_survives_eof() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+
+    let srv = async move {
+        let mut settings = frame::Settings::default();
+        settings.set_initial_window_size(Some(5));
+        let settings = srv
+            .assert_client_handshake_with_settings(settings)
+            .await;
+        assert_default_settings!(settings);
+        srv.recv_frame(frames::headers(1).request(
+            "POST",
+            "https",
+            "example.com",
+            "/",
+        ))
+        .await;
+        srv.recv_frame(frames::data(1, "hello"))
+            .await;
+        srv.send_frame(frames::headers(1).response(200).eos())
+            .await;
+        // Dropping the mock closes the connection.
+    };
+
+    let client = async move {
+        let (conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .expect("handshake");
+        let mut request = build_test_request_post("example.com");
+        request.set_body(BytesMut::from("helloworld"));
+        let response = client.send_request(request).unwrap();
+
+        // Run the connection until it sees EOF.
+        conn.await.unwrap();
+
+        let response = response.await.unwrap();
+        assert_eq!(response.status(), &StatusCode::OK);
+        assert!(response.body_as_ref().is_none());
+    };
+
+    join(srv, client).await;
 }
 
 #[tokio::test]

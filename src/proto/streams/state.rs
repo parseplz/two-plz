@@ -80,7 +80,8 @@ enum Peer {
 enum Cause {
     EndStream,
     Error(ProtoError),
-    /// The stream was reset after the receive half had already reached EOS.
+    /// The stream was reset, or the connection failed, after the receive half
+    /// had already reached EOS.
     ErrorAfterEndStream(ProtoError),
 
     /// This indicates to the connection that a reset frame must be sent out
@@ -295,7 +296,6 @@ impl State {
     /// - `frame`: the received RST_STREAM frame.
     /// - `queued`: true if this stream has frames in the pending send queue.
     pub fn recv_reset(&mut self, frame: frame::Reset, queued: bool) {
-        let recv_end_stream = self.is_recv_end_stream();
         match self.inner {
             // If the stream is already in a `Closed` state, do nothing,
             // provided that there are no frames still in the send queue.
@@ -323,12 +323,7 @@ impl State {
                 );
                 let error =
                     ProtoError::remote_reset(frame.stream_id(), frame.reason());
-                // Preserve the received EOS while retaining the reset for the send half.
-                self.inner = Closed(if recv_end_stream {
-                    Cause::ErrorAfterEndStream(error)
-                } else {
-                    Cause::Error(error)
-                });
+                self.close_with_error(error);
             }
         }
     }
@@ -339,7 +334,7 @@ impl State {
             Closed(..) => {}
             _ => {
                 tracing::trace!("handle_error; err={:?}", err);
-                self.inner = Closed(Cause::Error(err.clone()));
+                self.close_with_error(err.clone());
             }
         }
     }
@@ -349,15 +344,24 @@ impl State {
             Closed(..) => {}
             ref state => {
                 tracing::trace!("recv_eof; state={:?}", state);
-                self.inner = Closed(Cause::Error(
-                    io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "stream closed because of a broken pipe",
-                    )
-                    .into(),
-                ));
+                let error = io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "stream closed because of a broken pipe",
+                )
+                .into();
+                self.close_with_error(error);
             }
         }
+    }
+
+    fn close_with_error(&mut self, error: ProtoError) {
+        let recv_end_stream = self.is_recv_end_stream();
+        // Preserve the received EOS while retaining the error for the send half.
+        self.inner = Closed(if recv_end_stream {
+            Cause::ErrorAfterEndStream(error)
+        } else {
+            Cause::Error(error)
+        });
     }
 
     /// Indicates that the local side will not send more data to the local.
@@ -556,8 +560,7 @@ mod tests {
     use super::*;
     use header_plz::HeaderMap;
 
-    #[test]
-    fn recv_reset_preserves_received_end_stream() {
+    fn half_closed_remote() -> State {
         let stream_id = StreamId::from(1);
         let mut state = State::default();
         state.send_open(false).unwrap();
@@ -570,11 +573,57 @@ mod tests {
         headers.set_end_stream();
         state.recv_open(&headers).unwrap();
         assert!(state.is_recv_end_stream());
+        state
+    }
 
-        state.recv_reset(frame::Reset::new(stream_id, Reason::NO_ERROR), true);
+    #[test]
+    fn recv_reset_preserves_received_end_stream() {
+        let mut state = half_closed_remote();
+
+        state.recv_reset(
+            frame::Reset::new(StreamId::from(1), Reason::NO_ERROR),
+            true,
+        );
 
         assert!(state.is_recv_end_stream());
         assert!(!state.ensure_recv_open().unwrap());
         assert!(state.is_remote_reset());
+    }
+
+    #[test]
+    fn handle_error_preserves_received_end_stream() {
+        let mut state = half_closed_remote();
+
+        state.handle_error(&ProtoError::library_go_away(Reason::INTERNAL_ERROR));
+
+        assert!(state.is_recv_end_stream());
+        assert!(!state.ensure_recv_open().unwrap());
+        assert!(state.is_local_error());
+        assert!(matches!(
+            state.inner,
+            Inner::Closed(Cause::ErrorAfterEndStream(ProtoError::GoAway(
+                _,
+                Reason::INTERNAL_ERROR,
+                Initiator::Library,
+            )))
+        ));
+    }
+
+    #[test]
+    fn recv_eof_preserves_received_end_stream() {
+        let mut state = half_closed_remote();
+
+        state.recv_eof();
+
+        assert!(state.is_recv_end_stream());
+        assert!(!state.ensure_recv_open().unwrap());
+        assert!(state.is_local_error());
+        assert!(matches!(
+            state.inner,
+            Inner::Closed(Cause::ErrorAfterEndStream(ProtoError::Io(
+                io::ErrorKind::BrokenPipe,
+                _,
+            )))
+        ));
     }
 }
