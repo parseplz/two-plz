@@ -8,6 +8,7 @@ use crate::proto::error::Initiator;
 use crate::proto::streams::Ptr;
 use crate::proto::streams::buffer::Buffer;
 use crate::proto::streams::counts::Counts;
+use crate::proto::streams::send_buffer::SendBuffer;
 use crate::proto::streams::store::Store;
 use crate::{
     proto::{
@@ -83,6 +84,26 @@ impl Actions {
             stream.notify_recv();
             Ok(())
         })
+    }
+
+    pub fn reset_on_recv_stream_err_deferred(
+        &mut self,
+        send_buffer: &SendBuffer<Bytes>,
+        stream: &mut Ptr,
+        counts: &mut Counts,
+        res: Result<(), ProtoError>,
+    ) -> Result<(), ProtoError> {
+        if matches!(res, Err(ProtoError::Reset(..))) {
+            let mut send_buffer = send_buffer.inner.lock().unwrap();
+            self.reset_on_recv_stream_err(
+                &mut send_buffer,
+                stream,
+                counts,
+                res,
+            )
+        } else {
+            res
+        }
     }
 
     pub fn reset_on_recv_stream_err(

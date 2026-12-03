@@ -100,8 +100,6 @@ impl Inner {
         };
 
         let actions = &mut self.actions;
-        let mut send_buffer = send_buffer.inner.lock().unwrap();
-        let send_buffer = &mut *send_buffer;
 
         self.counts
             .transition(stream, |counts, stream| {
@@ -127,7 +125,7 @@ impl Inner {
                 if let Err(e) = res.as_ref() {
                     error!("{:?}", e);
                 }
-                actions.reset_on_recv_stream_err(
+                actions.reset_on_recv_stream_err_deferred(
                     send_buffer,
                     stream,
                     counts,
@@ -176,8 +174,6 @@ impl Inner {
         }
 
         let actions = &mut self.actions;
-        let mut send_buffer = send_buffer.inner.lock().unwrap();
-        let send_buffer = &mut *send_buffer;
 
         self.counts
             .transition(stream, |counts, stream| {
@@ -191,9 +187,11 @@ impl Inner {
                             error!("header oversized");
                             // server => 431 error
                             if let Some(resp) = resp {
+                                let mut send_buffer =
+                                    send_buffer.inner.lock().unwrap();
                                 let sent = actions.send.send_headers(
                                     resp,
-                                    send_buffer,
+                                    &mut send_buffer,
                                     stream,
                                     counts,
                                     &mut actions.task,
@@ -238,7 +236,7 @@ impl Inner {
                         .recv
                         .recv_trailers(frame, stream, counts)
                 };
-                actions.reset_on_recv_stream_err(
+                actions.reset_on_recv_stream_err_deferred(
                     send_buffer,
                     stream,
                     counts,
