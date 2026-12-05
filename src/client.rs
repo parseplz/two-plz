@@ -5,6 +5,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use futures_core::Stream;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::{
@@ -167,6 +168,8 @@ impl SendRequest {
             .map_err(Into::into)
             .map(|s| ResponseFuture {
                 inner: s,
+                informational_done: false,
+                done: false,
             })
     }
 
@@ -190,9 +193,17 @@ impl SendRequest {
 }
 
 // ===== Response Future =====
+/// A handle that can be awaited for the final response or streamed for
+/// informational responses followed by the final response.
+///
+/// `Future` preserves the existing final-response behavior. `Stream`
+/// yields 1xx responses in arrival order, then the final response, then
+/// `None`.
 #[derive(Debug)]
 pub struct ResponseFuture {
     inner: OpaqueStreamRef,
+    informational_done: bool,
+    done: bool,
 }
 
 impl ResponseFuture {
@@ -213,6 +224,30 @@ impl ResponseFuture {
     pub fn take_partial_response(&mut self) -> Option<Response> {
         self.inner.take_partial_response()
     }
+
+    /// Compatibility shim for `FutureExt::map`.
+    ///
+    /// This keeps `.map(...)` unambiguous now that `ResponseFuture` also
+    /// implements `Stream`, and preserves the existing future behavior.
+    pub fn map<F, U>(self, f: F) -> futures::future::Map<Self, F>
+    where
+        F: FnOnce(Result<Response, PartialResponse>) -> U,
+    {
+        futures::FutureExt::map(self, f)
+    }
+
+    /// Awaits the next response.
+    ///
+    /// Yields informational responses in arrival order, then the final
+    /// response, then `None`.
+    pub async fn recv_response(
+        &mut self,
+    ) -> Option<Result<Response, PartialResponse>> {
+        futures::future::poll_fn(|cx| {
+            Stream::poll_next(Pin::new(&mut *self), cx)
+        })
+        .await
+    }
 }
 
 impl Future for ResponseFuture {
@@ -225,6 +260,50 @@ impl Future for ResponseFuture {
         self.inner
             .poll_response(cx)
             .map_err(Into::into)
+    }
+}
+
+impl Stream for ResponseFuture {
+    type Item = Result<Response, PartialResponse>;
+
+    fn poll_next(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+
+        if this.done {
+            return Poll::Ready(None);
+        }
+
+        if !this.informational_done {
+            match this.inner.poll_informational(cx) {
+                Poll::Ready(Some(Ok(response))) => {
+                    return Poll::Ready(Some(Ok(response)));
+                }
+                Poll::Ready(Some(Err(err))) => {
+                    this.done = true;
+                    let partial = PartialResponse::from_error(err);
+                    return Poll::Ready(Some(Err(partial)));
+                }
+                Poll::Ready(None) => {
+                    this.informational_done = true;
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+
+        match this.inner.poll_response(cx) {
+            Poll::Ready(Ok(response)) => {
+                this.done = true;
+                Poll::Ready(Some(Ok(response)))
+            }
+            Poll::Ready(Err(partial)) => {
+                this.done = true;
+                Poll::Ready(Some(Err(partial)))
+            }
+            Poll::Pending => Poll::Pending,
+        }
     }
 }
 

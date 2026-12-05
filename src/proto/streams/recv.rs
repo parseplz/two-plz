@@ -1100,6 +1100,10 @@ impl PartialResponse {
         }
     }
 
+    pub(crate) fn from_error(e: ProtoError) -> Self {
+        Self::new(None, e)
+    }
+
     fn empty_queue(id: StreamId) -> Self {
         let err = ProtoError::library_reset(id, Reason::PROTOCOL_ERROR);
         Self::new(None, err)

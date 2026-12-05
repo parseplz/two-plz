@@ -546,3 +546,94 @@ async fn informational_responses_with_body_streaming() {
 
     join(client, srv).await;
 }
+
+#[tokio::test]
+async fn client_recv_response_multiple_informational_then_final() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+
+    let (continue_tx, continue_rx) =
+        tokio::sync::oneshot::channel::<()>();
+    let (hints_tx, hints_rx) =
+        tokio::sync::oneshot::channel::<()>();
+
+    let srv = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+
+        srv.send_frame(frames::headers(1).response(StatusCode::CONTINUE))
+            .await;
+        continue_rx.await.expect("client received 100");
+
+        srv.send_frame(
+            frames::headers(1)
+                .response(103)
+                .field("link", "</style.css>; rel=preload; as=style"),
+        )
+        .await;
+        hints_rx.await.expect("client received 103");
+
+        srv.send_frame(frames::headers(1).response(StatusCode::OK).eos())
+            .await;
+    };
+
+    let client = async move {
+        let (conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .expect("handshake");
+
+        let mut responses = client
+            .send_request(build_test_request())
+            .unwrap();
+
+        let conn_fut = async move {
+            conn.await.expect("connection error");
+        };
+
+        let responses_fut = async move {
+            let response = responses
+                .recv_response()
+                .await
+                .expect("first response")
+                .expect("first response error");
+            assert_eq!(response.status(), &StatusCode::CONTINUE);
+            continue_tx.send(()).unwrap();
+
+            let response = responses
+                .recv_response()
+                .await
+                .expect("second response")
+                .expect("second response error");
+            assert_eq!(response.status().as_u16(), 103);
+            assert_eq!(
+                response.headers().value_of_key("link").unwrap(),
+                b"</style.css>; rel=preload; as=style"
+            );
+            hints_tx.send(()).unwrap();
+
+            let response = responses
+                .recv_response()
+                .await
+                .expect("final response")
+                .expect("final response error");
+            assert_eq!(response.status(), &StatusCode::OK);
+
+            assert!(
+                responses.recv_response().await.is_none(),
+                "stream must end after the final response"
+            );
+        };
+
+        join(conn_fut, responses_fut).await;
+    };
+
+    join(srv, client).await;
+}

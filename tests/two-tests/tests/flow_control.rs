@@ -1328,9 +1328,9 @@ async fn capacity_not_assigned_to_unopened_streams() {
         srv.recv_frame(frames::data(1, "hello"))
             .await;
 
-        // Stream 3 is still pending_open; must not steal conn capacity.
-        srv.send_frame(frames::window_update(3, 10))
-            .await;
+        // Stream 3 is still pending_open. Its HEADERS have not been sent,
+        // so it is idle from the peer's perspective and must not receive a
+        // stream-level WINDOW_UPDATE yet.
         srv.send_frame(frames::window_update(1, 5))
             .await;
         srv.recv_frame(frames::data(1, "world").eos())
@@ -1345,7 +1345,13 @@ async fn capacity_not_assigned_to_unopened_streams() {
             "/",
         ))
         .await;
-        srv.recv_frame(frames::data(3, vec![0u8; 15]))
+        // Stream 3 is open now. Its initial stream window is 5 bytes, so
+        // grant the remaining 10 bytes after the first DATA frame.
+        srv.recv_frame(frames::data(3, vec![0u8; 5]))
+            .await;
+        srv.send_frame(frames::window_update(3, 10))
+            .await;
+        srv.recv_frame(frames::data(3, vec![0u8; 10]))
             .await;
         srv.send_frame(frames::window_update(0, 10))
             .await;
