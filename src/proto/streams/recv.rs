@@ -408,7 +408,9 @@ impl Recv {
                 self.move_from_pending_complete(stream, counts);
             }
         } else {
-            // This is an informational response (1xx status code)
+            // This is an informational response (1xx status code). Convert it
+            // to a response and store it for polling separately from the
+            // final response.
             let message = counts
                 .role()
                 .convert_poll_message(pseudo, fields, stream_id)?;
@@ -969,7 +971,10 @@ impl Recv {
         }
     }
 
-    /// Called by the client to get informational responses (1xx status codes)
+    /// Called by the client to get informational responses (1xx status codes).
+    ///
+    /// Returns the next 1xx response, or `None` once the final response is at
+    /// the front of the queue.
     pub fn poll_informational(
         &mut self,
         cx: &Context,
@@ -981,7 +986,8 @@ impl Recv {
         {
             match event {
                 Event::Headers(PollMessage::Client(response)) => {
-                    // Final response
+                    // Final response: put it back so `poll_response` can
+                    // consume it, and stop yielding informational responses.
                     stream.pending_recv.push_front(
                         &mut self.buffer,
                         Event::Headers(PollMessage::Client(response)),
@@ -989,9 +995,11 @@ impl Recv {
                     return Poll::Ready(None);
                 }
                 Event::InformationalHeaders(PollMessage::Client(response)) => {
+                    // Found an informational response, return it.
                     return Poll::Ready(Some(Ok(response)));
                 }
                 other => {
+                    // Not an informational response; put it back at the front.
                     stream
                         .pending_recv
                         .push_front(&mut self.buffer, other);
@@ -1000,10 +1008,13 @@ impl Recv {
         }
 
         if stream.state.ensure_recv_open()? {
+            // No informational response available yet; request to be notified
+            // when more frames arrive.
             stream.is_polling_informational = true;
             stream.recv_task = Some(cx.waker().clone());
             Poll::Pending
         } else {
+            // No more frames will be received.
             Poll::Ready(None)
         }
     }

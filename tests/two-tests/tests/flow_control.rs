@@ -1,8 +1,8 @@
-use support::prelude::*;
 use std::sync::{
     Arc, Barrier,
     atomic::{AtomicU8, Ordering},
 };
+use support::prelude::*;
 use tokio::sync::oneshot;
 
 const LOST_WAKE_FIRST_DATA: &[u8] = b"lost-wakeup-first-data";
@@ -33,9 +33,12 @@ impl FlushInterleave {
             .windows(LOST_WAKE_FIRST_DATA.len())
             .any(|window| window == LOST_WAKE_FIRST_DATA)
         {
-            let _ = self
-                .state
-                .compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst);
+            let _ = self.state.compare_exchange(
+                1,
+                2,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
         }
     }
 
@@ -261,8 +264,12 @@ async fn window_updates_include_padded_length() {
             .await;
         srv.recv_frame(frames::window_update(1, 32_768))
             .await;
-        srv.send_frame(frames::data(1, &payload[..]).padded().eos())
-            .await;
+        srv.send_frame(
+            frames::data(1, &payload[..])
+                .padded()
+                .eos(),
+        )
+        .await;
         // remaining 2 * 16_384 = 32_768 on connection;
         // stream is closed so no stream window update
         srv.recv_frame(frames::window_update(0, 32_768))
@@ -389,8 +396,12 @@ async fn padded_data_stream_error_releases_connection_capacity() {
         .await;
         srv.send_frame(frames::data(1, vec![0; 16_384]))
             .await;
-        srv.send_frame(frames::data(1, &padded_eos[..]).padded().eos())
-            .await;
+        srv.send_frame(
+            frames::data(1, &padded_eos[..])
+                .padded()
+                .eos(),
+        )
+        .await;
         // 16384 + 16384 = 32768 crosses the 32767 threshold, whereas omitting
         // the 6 padding bytes (32762) would not emit WINDOW_UPDATE.
         srv.recv_frame(frames::window_update(0, 16_384 * 2))
@@ -406,7 +417,10 @@ async fn padded_data_stream_error_releases_connection_capacity() {
             .unwrap();
         let request = build_test_request();
         let resp_fut = client.send_request(request).unwrap();
-        let err = conn.drive(resp_fut).await.expect_err("body");
+        let err = conn
+            .drive(resp_fut)
+            .await
+            .expect_err("body");
         assert!(err.err().is_reset());
         assert!(err.err().is_library());
         assert_eq!(err.err().reason(), Some(Reason::PROTOCOL_ERROR));
@@ -449,8 +463,12 @@ async fn padded_data_on_forgotten_stream_releases_connection_capacity() {
         idle_ms(50).await;
         srv.ping_pong([1; 8]).await;
         // Stream 1 has been evicted. Send a padded DATA frame for it.
-        srv.send_frame(frames::data(1, &padded[..]).padded().eos())
-            .await;
+        srv.send_frame(
+            frames::data(1, &padded[..])
+                .padded()
+                .eos(),
+        )
+        .await;
         // Released capacity must cover both frames using their full
         // flow_controlled_len (16384 * 2 = 32768).
         srv.recv_frame(frames::window_update(0, 16_384 * 2))
@@ -1426,9 +1444,8 @@ async fn new_initial_window_size_capacity_not_assigned_to_unopened_streams() {
         srv.recv_frame(frames::data(1, "hello"))
             .await;
         srv.send_frame(
-            frames::settings().initial_window_size(
-                frame::DEFAULT_INITIAL_WINDOW_SIZE,
-            ),
+            frames::settings()
+                .initial_window_size(frame::DEFAULT_INITIAL_WINDOW_SIZE),
         )
         .await;
         srv.recv_frame(frames::settings_ack())
@@ -1619,7 +1636,9 @@ async fn goaway_ignores_data_but_returns_connection_capacity() {
                 .await;
 
             // Receive GOAWAY(MAX) + PING from graceful shutdown.
-            client.recv_frame(frames::go_away(2147483647)).await;
+            client
+                .recv_frame(frames::go_away(2147483647))
+                .await;
             client
                 .recv_frame(frames::ping(frame::Ping::SHUTDOWN))
                 .await;
@@ -1644,7 +1663,9 @@ async fn goaway_ignores_data_but_returns_connection_capacity() {
                 .await;
 
             // Final GOAWAY(3): streams 1 and 3 are accepted; above rejected.
-            client.recv_frame(frames::go_away(3)).await;
+            client
+                .recv_frame(frames::go_away(3))
+                .await;
 
             // Stream 5 > last_stream_id=3; DATA is ignored,
             // but connection window must still be replenished.
@@ -1675,7 +1696,9 @@ async fn goaway_ignores_data_but_returns_connection_capacity() {
                 .recv_frame(frames::window_update(0, 16_384 * 2))
                 .await;
 
-            client.send_frame(frames::data(3, "").eos()).await;
+            client
+                .send_frame(frames::data(3, "").eos())
+                .await;
 
             client
                 .recv_frame(frames::headers(3).response(200).eos())
@@ -1685,15 +1708,25 @@ async fn goaway_ignores_data_but_returns_connection_capacity() {
         };
 
         let srv = async move {
-            let mut srv = ServerBuilder::new().handshake(io).await.unwrap();
+            let mut srv = ServerBuilder::new()
+                .handshake(io)
+                .await
+                .unwrap();
 
             let (_req, mut stream) = srv.accept().await.unwrap().unwrap();
             srv.graceful_shutdown();
-            stream.send_response(build_test_response()).unwrap();
+            stream
+                .send_response(build_test_response())
+                .unwrap();
 
             let (req, mut stream) = srv.accept().await.unwrap().unwrap();
-            assert!(req.body_as_ref().is_none_or(|b| b.is_empty()));
-            stream.send_response(build_test_response()).unwrap();
+            assert!(
+                req.body_as_ref()
+                    .is_none_or(|b| b.is_empty())
+            );
+            stream
+                .send_response(build_test_response())
+                .unwrap();
 
             assert!(srv.accept().await.is_none(), "unexpected stream");
         };
@@ -1855,8 +1888,12 @@ async fn window_updates_include_max_padded_length() {
             .await;
         srv.send_frame(frames::data(1, &payload[..]).padded())
             .await;
-        srv.send_frame(frames::data(1, &payload[..]).padded().eos())
-            .await;
+        srv.send_frame(
+            frames::data(1, &payload[..])
+                .padded()
+                .eos(),
+        )
+        .await;
         srv.recv_frame(frames::window_update(0, 32_768))
             .await;
     };
@@ -1888,7 +1925,9 @@ async fn send_enqueued_during_unlocked_flush_wakes_connection() {
 
         // Ensure the connection has finished flushing stream 1's HEADERS and
         // parked its task waker before the first DATA request consumes it.
-        conn.drive(headers_received_rx).await.unwrap();
+        conn.drive(headers_received_rx)
+            .await
+            .unwrap();
 
         interleave.arm();
         let mut first_req = build_test_request_post("http2.akamai.com");

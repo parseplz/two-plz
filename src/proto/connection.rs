@@ -74,6 +74,7 @@ pub struct Connection<T> {
     settings_handler: SettingsHandler,
     peer_preface_state: PeerPrefaceState,
     ping_handler: PingHandler,
+    /// A refused stream to reset before receiving another frame.
     pending_refusal: Option<StreamId>,
     goaway_handler: GoAway,
     role: Role,
@@ -346,8 +347,9 @@ where
                             )
                             .map_err(|err| self.io_or_remote_go_away(err))?;
                             //// check for spa
-                            ready!(self.poll_spa(cx))
-                                .map_err(|err| self.io_or_remote_go_away(err))?;
+                            ready!(self.poll_spa(cx)).map_err(|err| {
+                                self.io_or_remote_go_away(err)
+                            })?;
                             if self.can_go_away() {
                                 self.go_away_now(Reason::NO_ERROR);
                                 continue;

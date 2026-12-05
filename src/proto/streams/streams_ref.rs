@@ -73,6 +73,8 @@ impl StreamRef {
 
         me.counts
             .transition(stream, |_counts, stream| {
+                // Validate that this is actually an informational response and
+                // that it cannot end the stream.
                 debug_assert!(frame.is_informational());
                 if frame.is_end_stream() {
                     return Err(UserError::UnexpectedFrameType);

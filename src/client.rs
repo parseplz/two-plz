@@ -212,6 +212,14 @@ impl ResponseFuture {
     }
 
     /// Polls for informational responses (1xx status codes).
+    ///
+    /// This method should be called before polling the main response future
+    /// to check for any informational responses that have been received.
+    ///
+    /// Returns `Poll::Ready(Some(response))` if an informational response is
+    /// available, `Poll::Ready(None)` if no more informational responses are
+    /// expected, or `Poll::Pending` if no informational response is currently
+    /// available.
     pub fn poll_informational(
         &mut self,
         cx: &mut Context<'_>,

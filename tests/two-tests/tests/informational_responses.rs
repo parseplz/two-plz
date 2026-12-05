@@ -637,3 +637,64 @@ async fn client_recv_response_multiple_informational_then_final() {
 
     join(srv, client).await;
 }
+
+#[tokio::test]
+async fn client_await_skips_multiple_informational_responses() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+
+    let srv_fut = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+
+        // Multiple informational responses before the final response.
+        srv.send_frame(frames::headers(1).response(StatusCode::CONTINUE))
+            .await;
+        srv.send_frame(
+            frames::headers(1)
+                .response(103)
+                .field("link", "</style.css>; rel=preload; as=style"),
+        )
+        .await;
+
+        srv.send_frame(
+            frames::headers(1)
+                .response(StatusCode::OK)
+                .field("content-length", "2"),
+        )
+        .await;
+        srv.send_frame(frames::data(1, "ok").eos())
+            .await;
+    };
+
+    let client_fut = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .expect("handshake");
+
+        let response_future =
+            client.send_request(build_test_request()).unwrap();
+
+        // Deliberately await the Future, not the Stream/recv_response API.
+        // Both 1xx responses must be skipped and only the final 200 returned.
+        let response = conn
+            .drive(response_future)
+            .await
+            .expect("final response");
+
+        assert_eq!(response.status(), &StatusCode::OK);
+        assert_eq!(response.body_as_ref().unwrap().as_ref(), b"ok");
+
+        conn.await.expect("connection");
+    };
+
+    join(srv_fut, client_fut).await;
+}

@@ -172,6 +172,9 @@ impl Send {
         Ok(())
     }
 
+    /// Sends interim informational headers (1xx responses) without changing
+    /// stream state, so multiple interim responses can precede the final
+    /// response.
     pub fn send_interim_informational_headers(
         &mut self,
         frame: frame::Headers,
@@ -192,6 +195,9 @@ impl Send {
         // Validate headers
         Self::check_headers(frame.fields())?;
 
+        // Validation happens at the public API boundary and in
+        // `send_informational_headers`; these are invariants by the time the
+        // frame reaches the send queue.
         debug_assert!(frame.is_informational());
         debug_assert!(!frame.is_end_stream());
 
@@ -254,8 +260,10 @@ impl Send {
         // If the stream hasn't been opened yet (its initial HEADERS are still
         // sitting in `pending_open`/`pending_send`), clearing the queue would
         // drop those HEADERS and let a RST_STREAM become the first frame on an
-        // idle stream. Keep only the initial HEADERS so the stream opens,
-        // drop any queued body/trailers, and then send the reset.
+        // idle stream. HTTP/2 forbids that: §5.1 allows only HEADERS/PRIORITY
+        // on idle streams and §6.4 says RST_STREAM on idle is a PROTOCOL_ERROR.
+        // Keep only the initial HEADERS so the stream opens, drop any queued
+        // body/trailers, and then send the reset.
         if stream.is_pending_open {
             let initial_headers = stream.pending_send.pop_front(buffer);
             self.clear_stream_queue(buffer, stream);
@@ -266,7 +274,8 @@ impl Send {
                     .push_back(buffer, frame);
             }
         } else {
-            // Clear all pending outbound frames.
+            // Otherwise, drop any buffered DATA/HEADERS and only send the
+            // reset.
             self.clear_stream_queue(buffer, stream);
         }
 
@@ -870,9 +879,15 @@ impl Send {
                             stream.state.get_scheduled_reset()
                             && reason != Reason::NO_ERROR
                         {
-                            // Discard buffered DATA for non-NO_ERROR resets
-                            // so the `None` arm can emit RST_STREAM without
-                            // waiting on flow-control capacity.
+                            // If a reset is scheduled due to cancellation or
+                            // an error, discard buffered DATA and let the
+                            // `None` arm emit the RST_STREAM on the next
+                            // iteration.
+                            //
+                            // NO_ERROR is excluded. Per RFC 9113 §8.1, a
+                            // NO_ERROR stream reset may only be sent after a
+                            // complete response, which requires sending all
+                            // queued DATA.
                             self.clear_stream_queue(buffer, &mut stream);
                             self.reclaim_all_capacity(&mut stream, counts);
                             self.pending_send.push(&mut stream);

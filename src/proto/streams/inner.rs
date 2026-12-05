@@ -109,9 +109,11 @@ impl Inner {
                     .recv
                     .recv_data(frame, stream, counts)
                     .and_then(|accounting| {
-                        // Final DATA frames and empty frames using the
-                        // stream's allowance are exempt from the
-                        // connection-wide accounting.
+                        // A stream can receive at most one final DATA frame,
+                        // so it cannot be used to create unbounded framing
+                        // overhead on that stream. Final DATA frames and empty
+                        // frames using the stream's allowance are exempt from
+                        // the connection-wide accounting.
                         if !is_end_stream {
                             match accounting {
                                 DataFrameAccounting::Charge => counts

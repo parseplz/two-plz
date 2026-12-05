@@ -186,6 +186,39 @@ impl SendResponse {
     /// This method can be called multiple times before calling
     /// `send_response()` to send the final response. Only 1xx status codes
     /// without a body or trailers are allowed.
+    ///
+    /// Interim informational responses are used to provide early feedback to
+    /// the client before the final response is ready. Common examples include:
+    /// - 100 Continue: Indicates the client should continue with the request
+    /// - 103 Early Hints: Provides early hints about resources to preload
+    ///
+    /// # Examples
+    /// ```rust
+    /// use two_plz::server;
+    /// use http_plz::Response;
+    /// use header_plz::StatusCode;
+    ///
+    /// # async fn example(mut send_response: server::SendResponse) -> Result<(), two_plz::error::OpError> {
+    /// // Send 100 Continue before processing the request body.
+    /// let continue_response = Response::builder()
+    ///     .status(StatusCode::CONTINUE.as_u16())
+    ///     .build()
+    ///     .unwrap();
+    /// send_response.send_informational(continue_response)?;
+    ///
+    /// // Later, send the final response.
+    /// let final_response = Response::builder()
+    ///     .status(StatusCode::OK.as_u16())
+    ///     .build()
+    ///     .unwrap();
+    /// send_response.send_response(final_response)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// This method returns an error if the response status code is not in the
+    /// 1xx range or if the response carries a body or trailers.
     pub fn send_informational(
         &mut self,
         response: Response,
@@ -213,7 +246,8 @@ impl SendResponse {
             info_line.into_pseudo(),
             headers,
         );
-        self.inner.send_informational_headers(frame)
+        self.inner
+            .send_informational_headers(frame)
     }
 
     pub fn send_response(
