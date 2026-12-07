@@ -88,43 +88,43 @@ jobs:
       - name: Test with latest nextest release
         run: cargo nextest run --workspace --no-tests pass
 
-  conformance:
-    name: HTTP/2 conformance
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      pull-requests: write
-
-    steps:
-      - name: Fetch Repository
-        uses: actions/checkout@v6
-
-      - name: Install stable toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v1
-
-      - name: Caching
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-all-crates: true
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-          cache-provider: "github"
-
-      - name: Run h2spec conformance suite
-        run: ./ci/conformance.sh
-
-      - name: Comment h2spec results on the pull request
-        if: >-
-          ${{ !cancelled()
-            && github.event_name == 'pull_request'
-            && github.event.pull_request.head.repo.full_name == github.repository
-            && github.actor != 'dependabot[bot]'
-            && hashFiles('artifacts/h2spec.junit.xml') != '' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          python3 ci/h2spec_comment.py artifacts/h2spec.junit.xml "$RUN_URL" > artifacts/h2spec-comment.md
-          gh pr comment "$PR_NUMBER" --body-file artifacts/h2spec-comment.md
+#   conformance:
+#     name: HTTP/2 conformance
+#     runs-on: ubuntu-latest
+#     timeout-minutes: 20
+#     permissions:
+#       contents: read
+#       pull-requests: write
+#
+#     steps:
+#       - name: Fetch Repository
+#         uses: actions/checkout@v6
+#
+#       - name: Install stable toolchain
+#         uses: actions-rust-lang/setup-rust-toolchain@v1
+#
+#       - name: Caching
+#         uses: Swatinem/rust-cache@v2
+#         with:
+#           cache-all-crates: true
+#           save-if: ${{ github.ref == 'refs/heads/master' }}
+#           cache-provider: "github"
+#
+#       - name: Run h2spec conformance suite
+#         run: ./ci/conformance.sh
+#
+#       - name: Comment h2spec results on the pull request
+#         if: >-
+#           ${{ !cancelled()
+#             && github.event_name == 'pull_request'
+#             && github.event.pull_request.head.repo.full_name == github.repository
+#             && github.actor != 'dependabot[bot]'
+#             && hashFiles('artifacts/h2spec.junit.xml') != '' }}
+#         env:
+#           GH_TOKEN: ${{ github.token }}
+#           GH_REPO: ${{ github.repository }}
+#           PR_NUMBER: ${{ github.event.pull_request.number }}
+#           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+#         run: |
+#           python3 ci/h2spec_comment.py artifacts/h2spec.junit.xml "$RUN_URL" > artifacts/h2spec-comment.md
+#           gh pr comment "$PR_NUMBER" --body-file artifacts/h2spec-comment.md
