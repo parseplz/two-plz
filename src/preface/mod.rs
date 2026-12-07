@@ -137,10 +137,12 @@ where
             .ok_or(PrefaceError::Eof)?;
 
         match frame {
-            // Success case - received SETTINGS
-            Ok(Frame::Settings(settings)) => Ok(settings),
+            // Success case - received initial SETTINGS (must not be ACK)
+            Ok(Frame::Settings(settings)) if !settings.is_ack() => {
+                Ok(settings)
+            }
 
-            // Wrong frame type
+            // Wrong frame type or unexpected SETTINGS ACK
             Ok(other) => Err(PrefaceError::WrongFrame(other.kind())),
 
             // GOAWAY from peer - send response before failing

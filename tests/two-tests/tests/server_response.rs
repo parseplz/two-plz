@@ -1612,3 +1612,30 @@ async fn server_enforces_max_header_list_size_before_settings_ack() {
 
     join(client, srv).await;
 }
+
+#[tokio::test]
+async fn reject_initial_settings_ack_in_server_handshake() {
+    support::trace_init!();
+    let (mock, mut client) = mock::new();
+
+    let client = async move {
+        client.write_preface().await;
+        client.send_frame(frames::settings_ack()).await;
+        client
+            .recv_frame(frames::settings().disable_push())
+            .await;
+        client.recv_eof().await;
+    };
+
+    let srv = async move {
+        let Err(err) = ServerBuilder::new().handshake(mock).await else {
+            panic!("initial SETTINGS ACK must fail server handshake");
+        };
+        assert!(matches!(
+            err,
+            preface::PrefaceError::WrongFrame(frame::Kind::Settings)
+        ));
+    };
+
+    join(client, srv).await;
+}
