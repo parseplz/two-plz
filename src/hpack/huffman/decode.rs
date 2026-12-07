@@ -14,7 +14,7 @@
 
 use crate::hpack::DecoderError;
 use crate::hpack::huffman::table::{
-    DECODE_TABLE, ENCODE_CODES, ENCODE_CODE_LENGTHS,
+    DECODE_TABLE, ENCODE_CODE_LENGTHS, ENCODE_CODES,
 };
 
 use bytes::BytesMut;
@@ -161,7 +161,8 @@ pub fn decode(
         // bytes that didn't fit still land in the low end of `acc`; the
         // next refill just ORs the same values over them, so no harm done.
         if pos + 8 <= len {
-            let word = u64::from_be_bytes(src[pos..pos + 8].try_into().unwrap());
+            let word =
+                u64::from_be_bytes(src[pos..pos + 8].try_into().unwrap());
             acc |= word >> bits;
             pos += (63 - bits) >> 3; // bytes now accounted for in `bits`
             bits |= 56; // equals bits + 8 * (bytes added)
@@ -238,7 +239,10 @@ mod test {
             .zip(ENCODE_CODE_LENGTHS.iter())
             .map(|(&code, &len)| format!("{code:0len$b}", len = len as usize))
             .collect();
-        let bits: String = src.iter().map(|byte| format!("{byte:08b}")).collect();
+        let bits: String = src
+            .iter()
+            .map(|byte| format!("{byte:08b}"))
+            .collect();
 
         let mut decoded = BytesMut::new();
         let mut remaining_bits: &str = &bits;
@@ -251,7 +255,9 @@ mod test {
         // We expect anything that cannot be matched to be padding. Padding is
         // fewer than 8 bits, and all ones.
         if remaining_bits.len() >= 8
-            || remaining_bits.chars().any(|bit| bit == '0')
+            || remaining_bits
+                .chars()
+                .any(|bit| bit == '0')
         {
             return Err(DecoderError::InvalidHuffmanCode);
         }
@@ -292,8 +298,9 @@ mod test {
         // Bias toward high bytes to exercise long codes and EOS prefixes.
         for _ in 0..10_000 {
             let len = rng.random_range(0..40);
-            let src: Vec<u8> =
-                (0..len).map(|_| rng.random::<u8>() | 0xe0).collect();
+            let src: Vec<u8> = (0..len)
+                .map(|_| rng.random::<u8>() | 0xe0)
+                .collect();
             assert_eq!(reference_decode(&src), decode(&src), "src={:?}", src);
         }
     }

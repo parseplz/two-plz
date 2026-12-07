@@ -400,7 +400,10 @@ impl Streams<Bytes> {
     /// Count a refused stream toward the local error reset limit.
     pub fn count_pending_refusal(&mut self) -> Result<(), ProtoError> {
         let mut me = self.inner.lock().unwrap();
-        if !me.counts.can_inc_num_local_error_resets() {
+        if !me
+            .counts
+            .can_inc_num_local_error_resets()
+        {
             return Err(ProtoError::library_go_away_data(
                 Reason::ENHANCE_YOUR_CALM,
                 "too_many_internal_resets",
@@ -569,7 +572,9 @@ mod tests {
             .body(BytesMut::from(&b"hello"[..]))
             .build();
 
-        let stream_ref = streams.send_request(req, false).unwrap();
+        let stream_ref = streams
+            .send_request(req, false)
+            .unwrap();
         let stream_id = stream_ref.stream_id();
 
         assert!(
@@ -630,7 +635,9 @@ mod tests {
             .body(BytesMut::from(&b"hello"[..]))
             .build();
 
-        let stream_ref = streams.send_request(req, false).unwrap();
+        let stream_ref = streams
+            .send_request(req, false)
+            .unwrap();
         let stream_id = stream_ref.stream_id();
 
         poll_fn(|cx| streams.poll_complete(cx, &mut client_codec))
@@ -641,14 +648,15 @@ mod tests {
             let mut me = streams.inner.lock().unwrap();
             let me = &mut *me;
             let stream = me.store.find_mut(&stream_id).unwrap();
-            me.counts.transition(stream, |counts, stream| {
-                me.actions.send.schedule_implicit_reset(
-                    stream,
-                    Reason::PROTOCOL_ERROR,
-                    counts,
-                    &mut me.actions.task,
-                );
-            });
+            me.counts
+                .transition(stream, |counts, stream| {
+                    me.actions.send.schedule_implicit_reset(
+                        stream,
+                        Reason::PROTOCOL_ERROR,
+                        counts,
+                        &mut me.actions.task,
+                    );
+                });
         }
 
         poll_fn(|cx| streams.poll_complete(cx, &mut client_codec))

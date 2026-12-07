@@ -132,7 +132,9 @@ where
                 };
                 if n == 0 {
                     // No progress is possible; retrying would busy-loop.
-                    trace!("write returned zero, but non-zero bytes remaining");
+                    trace!(
+                        "write returned zero, but non-zero bytes remaining"
+                    );
                     return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
                 }
             }

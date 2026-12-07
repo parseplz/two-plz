@@ -188,7 +188,10 @@ async fn server_builder_header_table_size() {
         let builder = ServerBuilder::new().header_table_size(size);
 
         let srv = async move {
-            let mut s = builder.handshake(io).await.expect("handshake");
+            let mut s = builder
+                .handshake(io)
+                .await
+                .expect("handshake");
             let (req, mut stream) = s.accept().await.unwrap().unwrap();
             assert_eq!(req.method(), &Method::GET);
             stream
@@ -593,7 +596,9 @@ async fn client_goaway_does_not_kill_remote_initiated_streams() {
         req_rx.await.unwrap();
 
         // Client sends GOAWAY(0) and ping-pong to ensure server processed it
-        client.send_frame(frames::go_away(0)).await;
+        client
+            .send_frame(frames::go_away(0))
+            .await;
         client.ping_pong([0; 8]).await;
         goaway_tx.send(()).unwrap();
 
@@ -605,7 +610,9 @@ async fn client_goaway_does_not_kill_remote_initiated_streams() {
             .recv_frame(frames::data(1, "the response body").eos())
             .await;
         // Server sends its own GOAWAY and closes
-        client.recv_frame(frames::go_away(1)).await;
+        client
+            .recv_frame(frames::go_away(1))
+            .await;
         client.recv_eof().await;
     };
 
@@ -795,7 +802,11 @@ async fn abusive_headers_send_goaway() {
             .await
             .unwrap();
 
-        let err = srv.next().await.unwrap().expect_err("server");
+        let err = srv
+            .next()
+            .await
+            .unwrap()
+            .expect_err("server");
         assert!(err.is_go_away());
         assert!(err.is_library());
         assert_eq!(err.reason(), Some(Reason::ENHANCE_YOUR_CALM));

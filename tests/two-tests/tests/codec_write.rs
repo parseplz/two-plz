@@ -1,7 +1,7 @@
-use support::prelude::*;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use support::prelude::*;
 use tokio::io::ReadBuf;
 
 #[tokio::test]
@@ -246,7 +246,10 @@ async fn write_zero_returns_write_zero_err() {
         let response = client.send_request(request).unwrap();
 
         // 3. Complete the round trip.
-        let response = conn.drive(response).await.expect("response");
+        let response = conn
+            .drive(response)
+            .await
+            .expect("response");
         assert_eq!(response.status(), &StatusCode::OK);
 
         // 4. The transport's write side dies: every write from now on

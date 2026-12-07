@@ -321,8 +321,10 @@ impl State {
                     state,
                     queued
                 );
-                let error =
-                    ProtoError::remote_reset(frame.stream_id(), frame.reason());
+                let error = ProtoError::remote_reset(
+                    frame.stream_id(),
+                    frame.reason(),
+                );
                 self.close_with_error(error);
             }
         }
@@ -417,9 +419,9 @@ impl State {
 
     pub fn is_local_error(&self) -> bool {
         match self.inner {
-            Closed(Cause::Error(ref e) | Cause::ErrorAfterEndStream(ref e)) => {
-                e.is_local()
-            }
+            Closed(
+                Cause::Error(ref e) | Cause::ErrorAfterEndStream(ref e),
+            ) => e.is_local(),
             Closed(Cause::ScheduledLibraryReset(..)) => true,
             _ => false,
         }
@@ -594,7 +596,9 @@ mod tests {
     fn handle_error_preserves_received_end_stream() {
         let mut state = half_closed_remote();
 
-        state.handle_error(&ProtoError::library_go_away(Reason::INTERNAL_ERROR));
+        state.handle_error(&ProtoError::library_go_away(
+            Reason::INTERNAL_ERROR,
+        ));
 
         assert!(state.is_recv_end_stream());
         assert!(!state.ensure_recv_open().unwrap());

@@ -880,7 +880,8 @@ async fn response_missing_status() {
         )
         .await;
 
-        srv.send_frame(frames::headers(1).eos()).await;
+        srv.send_frame(frames::headers(1).eos())
+            .await;
 
         srv.recv_frame(
             frames::headers(3)
@@ -934,17 +935,17 @@ async fn response_missing_status() {
         let request = build_test_request();
         let response = client.send_request(request).unwrap();
         assert_eq!(
-            conn.drive(response).await.unwrap().status(),
+            conn.drive(response)
+                .await
+                .unwrap()
+                .status(),
             &StatusCode::NO_CONTENT
         );
     };
 
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        join(srv, client),
-    )
-    .await
-    .expect("response_missing_status timed out");
+    tokio::time::timeout(std::time::Duration::from_secs(5), join(srv, client))
+        .await
+        .expect("response_missing_status timed out");
 }
 
 #[tokio::test]
@@ -1602,7 +1603,8 @@ async fn reject_non_zero_content_length_header_with_end_stream() {
 async fn validate_multiple_content_length_headers() {
     support::trace_init!();
 
-    for (method_str, method) in [("GET", Method::GET), ("HEAD", Method::HEAD)] {
+    for (method_str, method) in [("GET", Method::GET), ("HEAD", Method::HEAD)]
+    {
         for (values, valid) in &[
             (["2", "2", "2"], true),
             (["2", "02", "002"], true),
@@ -1632,7 +1634,11 @@ async fn validate_multiple_content_length_headers() {
                 )
                 .await;
                 if *valid {
-                    let body = if method_str == "HEAD" { "" } else { "ok" };
+                    let body = if method_str == "HEAD" {
+                        ""
+                    } else {
+                        "ok"
+                    };
                     srv.send_frame(frames::data(1, body).eos())
                         .await;
                 } else {
@@ -1658,11 +1664,18 @@ async fn validate_multiple_content_length_headers() {
                 let response = client.send_request(request).unwrap();
                 if *valid {
                     let resp = conn.drive(response).await.unwrap();
-                    let expected = if method_str == "HEAD" { "" } else { "ok" };
+                    let expected = if method_str == "HEAD" {
+                        ""
+                    } else {
+                        "ok"
+                    };
                     assert_eq!(resp.body_as_ref().unwrap(), expected);
                 } else {
                     let err = conn.drive(response).await.unwrap_err();
-                    assert_eq!(err.err().reason(), Some(Reason::PROTOCOL_ERROR));
+                    assert_eq!(
+                        err.err().reason(),
+                        Some(Reason::PROTOCOL_ERROR)
+                    );
                 }
                 conn.await.expect("connection failed");
             };
@@ -2381,12 +2394,18 @@ async fn frame_on_pending_open_stream_is_conn_error() {
                     srv.send_frame(frames::reset(3).reason(Reason::CANCEL))
                         .await
                 }
-                2 => srv.send_frame(frames::window_update(3, 1024)).await,
+                2 => {
+                    srv.send_frame(frames::window_update(3, 1024))
+                        .await
+                }
                 3 => {
                     srv.send_frame(frames::headers(3).response(200).eos())
                         .await
                 }
-                4 => srv.send_frame(frames::data(3, &b"hello"[..])).await,
+                4 => {
+                    srv.send_frame(frames::data(3, &b"hello"[..]))
+                        .await
+                }
                 _ => unreachable!(),
             }
 
@@ -2412,7 +2431,9 @@ async fn frame_on_pending_open_stream_is_conn_error() {
             queued_tx.send(()).unwrap();
 
             // Connection error propagates to conn.
-            let err = conn.await.expect_err("connection error");
+            let err = conn
+                .await
+                .expect_err("connection error");
             assert!(err.is_go_away());
             assert!(err.is_library());
             assert_eq!(err.reason(), Some(Reason::PROTOCOL_ERROR));

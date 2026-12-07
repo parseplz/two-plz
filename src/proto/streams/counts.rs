@@ -28,13 +28,18 @@ impl Budget {
     }
 
     fn consume(&mut self, amount: usize) -> Result<(), BudgetExhausted> {
-        self.available =
-            self.available.checked_sub(amount).ok_or(BudgetExhausted)?;
+        self.available = self
+            .available
+            .checked_sub(amount)
+            .ok_or(BudgetExhausted)?;
         Ok(())
     }
 
     fn replenish(&mut self, amount: usize) {
-        self.available = self.available.saturating_add(amount).min(self.max);
+        self.available = self
+            .available
+            .saturating_add(amount)
+            .min(self.max);
     }
 }
 
@@ -87,8 +92,9 @@ pub struct Counts {
 
 impl Counts {
     pub fn new(role: Role, config: &ConnectionConfig) -> Self {
-        let max_local_reset_streams =
-            config.local_reset_stream_max.unwrap_or_else(|| {
+        let max_local_reset_streams = config
+            .local_reset_stream_max
+            .unwrap_or_else(|| {
                 config
                     .local_settings
                     .max_concurrent_streams()
@@ -144,8 +150,9 @@ impl Counts {
             self.data_frame_budget
                 .consume(DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD - payload_len)
         } else {
-            self.data_frame_budget
-                .replenish(payload_len - DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD);
+            self.data_frame_budget.replenish(
+                payload_len - DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD,
+            );
             Ok(())
         }
     }
@@ -172,8 +179,9 @@ impl Counts {
         if payload_len != 0
             && payload_len < DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD
         {
-            self.data_frame_budget
-                .replenish(DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD - payload_len);
+            self.data_frame_budget.replenish(
+                DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD - payload_len,
+            );
         }
     }
 

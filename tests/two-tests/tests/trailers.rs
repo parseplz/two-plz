@@ -114,8 +114,12 @@ async fn send_trailers_rejects_connection_specific_headers() {
         .await;
         srv.recv_frame(frames::data(1, "hello"))
             .await;
-        srv.recv_frame(frames::headers(1).field("x-trailer", "ok").eos())
-            .await;
+        srv.recv_frame(
+            frames::headers(1)
+                .field("x-trailer", "ok")
+                .eos(),
+        )
+        .await;
         srv.send_frame(frames::headers(1).response(200).eos())
             .await;
     };
@@ -138,7 +142,9 @@ async fn send_trailers_rejects_connection_specific_headers() {
             let mut trailers = HeaderMap::new();
             trailers.insert(name, "x");
             request.set_trailers(trailers);
-            let err = client.send_request(request).expect_err(name);
+            let err = client
+                .send_request(request)
+                .expect_err(name);
             assert_eq!(err.to_string(), "user error: malformed headers");
         }
         // TE is connection-specific unless it is exactly `TE: trailers`.
@@ -146,7 +152,9 @@ async fn send_trailers_rejects_connection_specific_headers() {
         let mut te_bad = HeaderMap::new();
         te_bad.insert("te", "chunked");
         request.set_trailers(te_bad);
-        let err = client.send_request(request).expect_err("te: chunked");
+        let err = client
+            .send_request(request)
+            .expect_err("te: chunked");
         assert_eq!(err.to_string(), "user error: malformed headers");
 
         // A subsequent request with a valid trailer opens stream 1 normally.
@@ -186,7 +194,11 @@ async fn send_response_trailers_rejects_connection_specific_headers() {
             .recv_frame(frames::headers(1).response(200))
             .await;
         client
-            .recv_frame(frames::headers(1).field("x-trailer", "ok").eos())
+            .recv_frame(
+                frames::headers(1)
+                    .field("x-trailer", "ok")
+                    .eos(),
+            )
             .await;
     };
 
@@ -209,7 +221,9 @@ async fn send_response_trailers_rejects_connection_specific_headers() {
             let mut trailers = HeaderMap::new();
             trailers.insert(name, "x");
             resp.set_trailers(trailers);
-            let err = resp_handle.send_response(resp).expect_err(name);
+            let err = resp_handle
+                .send_response(resp)
+                .expect_err(name);
             assert_eq!(err.to_string(), "malformed headers");
         }
 
@@ -217,7 +231,9 @@ async fn send_response_trailers_rejects_connection_specific_headers() {
         let mut te_bad = HeaderMap::new();
         te_bad.insert("te", "chunked");
         resp.set_trailers(te_bad);
-        let err = resp_handle.send_response(resp).expect_err("te: chunked");
+        let err = resp_handle
+            .send_response(resp)
+            .expect_err("te: chunked");
         assert_eq!(err.to_string(), "malformed headers");
 
         // The rejections above must not have transitioned stream state:

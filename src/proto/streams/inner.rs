@@ -9,8 +9,7 @@ use crate::proto::streams::send_buffer::SendBuffer;
 use crate::proto::{
     config::ConnectionConfig,
     streams::{
-        BufferStatus,
-        RecvOutcome, Store,
+        BufferStatus, RecvOutcome, Store,
         action::Actions,
         counts::Counts,
         recv::{DataFrameAccounting, Open, RecvHeaderBlockError},
@@ -116,20 +115,17 @@ impl Inner {
                         // the connection-wide accounting.
                         if !is_end_stream {
                             match accounting {
-                                DataFrameAccounting::Charge => counts
-                                    .record_data_frame(payload_len),
+                                DataFrameAccounting::Charge => {
+                                    counts.record_data_frame(payload_len)
+                                }
                                 DataFrameAccounting::Discarded => counts
-                                    .record_discarded_data_frame(
-                                        payload_len,
-                                    ),
+                                    .record_discarded_data_frame(payload_len),
                                 DataFrameAccounting::UseEmptyDataAllowance => {
                                     Ok(())
                                 }
                             }
                             .map_err(|_| {
-                                tracing::debug!(
-                                    "too many small DATA frames"
-                                );
+                                tracing::debug!("too many small DATA frames");
                                 ProtoError::library_go_away_data(
                                     Reason::ENHANCE_YOUR_CALM,
                                     "too_many_data_frames",
@@ -154,7 +150,7 @@ impl Inner {
     pub fn recv_headers(
         &mut self,
         send_buffer: &SendBuffer<Bytes>,
-        frame: frame::Headers,
+        mut frame: frame::Headers,
     ) -> Result<RecvOutcome, ProtoError> {
         let id = frame.stream_id();
         let span = span!(Level::TRACE, "recv headers| ", "{:?}| ", id);
@@ -188,6 +184,15 @@ impl Inner {
             trace!("local_error");
             return Ok(RecvOutcome::Processed);
         }
+
+        // A client that sends `Expect: 100-continue` waits for the interim
+        // response before transmitting the body. `accept()` does not return
+        // until the body is complete, so the application cannot send it in
+        // time. Send it here when a body is still expected.
+        let expects_continue = role.is_server()
+            && stream.state.is_recv_headers()
+            && !frame.is_end_stream()
+            && frame.strip_expect_100_continue();
 
         let actions = &mut self.actions;
 
@@ -275,6 +280,40 @@ impl Inner {
                     res,
                 )
             })?;
+
+        if expects_continue {
+            let mut stream = self.store.resolve(key);
+            if !stream.state.can_send_informational() {
+                trace!("auto 100 Continue skipped| {:?}", stream.id);
+                return Ok(RecvOutcome::Processed);
+            }
+
+            let mut send_buffer = send_buffer.inner.lock().unwrap();
+            let response = frame::Headers::new(
+                stream.id,
+                frame::headers::Pseudo::response(
+                    header_plz::status::StatusCode::CONTINUE,
+                ),
+                header_plz::HeaderMap::new(),
+            );
+
+            trace!("auto 100 Continue| {:?}", stream.id);
+            if let Err(e) = actions
+                .send
+                .send_interim_informational_headers(
+                    response,
+                    &mut send_buffer,
+                    &mut stream,
+                    &mut actions.task,
+                )
+            {
+                error!("auto 100 Continue failed| {:?}", e);
+                return Err(ProtoError::library_reset(
+                    id,
+                    Reason::INTERNAL_ERROR,
+                ));
+            }
+        }
 
         Ok(RecvOutcome::Processed)
     }

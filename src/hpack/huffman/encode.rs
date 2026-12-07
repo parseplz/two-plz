@@ -1,4 +1,4 @@
-use crate::hpack::huffman::table::{ENCODE_CODES, ENCODE_CODE_LENGTHS};
+use crate::hpack::huffman::table::{ENCODE_CODE_LENGTHS, ENCODE_CODES};
 
 use bytes::{BufMut, BytesMut};
 
@@ -29,7 +29,11 @@ pub fn encode(src: &[u8], dst: &mut BytesMut) {
     if bits_len != 0 {
         // Pad the final byte with the EOS prefix (all ones).
         let padding = 8 - (bits_len % 8);
-        let padding = if padding == 8 { 0 } else { padding };
+        let padding = if padding == 8 {
+            0
+        } else {
+            padding
+        };
         bits = (bits << padding) | ((1 << padding) - 1);
         bits_len += padding;
 

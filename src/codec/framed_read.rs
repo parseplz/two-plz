@@ -63,7 +63,10 @@ impl<T> FramedRead<T> {
         inner: InnerFramedRead<T, LengthDelimitedCodec>,
     ) -> FramedRead<T> {
         let decoder = FrameDecoder::new(inner.decoder().max_frame_length());
-        FramedRead { inner, decoder }
+        FramedRead {
+            inner,
+            decoder,
+        }
     }
 
     pub fn get_ref(&self) -> &T {
@@ -155,7 +158,10 @@ impl FrameDecoder {
         self.hpack.queue_size_update(val);
     }
 
-    fn decode(&mut self, bytes: BytesMut) -> Result<Option<Frame>, ProtoError> {
+    fn decode(
+        &mut self,
+        bytes: BytesMut,
+    ) -> Result<Option<Frame>, ProtoError> {
         decode_frame(self, bytes)
     }
 }
@@ -397,7 +403,9 @@ fn decode_frame(
                     // Instead, we use a simple heuristic to determine if
                     // we should continue to ignore decoding, or to tell
                     // the attacker to go away.
-                    if partial.buf.len() + bytes.len() > decoder.max_header_list_size {
+                    if partial.buf.len() + bytes.len()
+                        > decoder.max_header_list_size
+                    {
                         proto_err!(conn: "CONTINUATION frame header block size over ignorable limit");
                         return Err(ProtoError::library_go_away(
                             Reason::COMPRESSION_ERROR,

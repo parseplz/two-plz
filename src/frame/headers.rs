@@ -277,7 +277,9 @@ impl Headers {
     }
 
     pub fn is_over_size(&self) -> bool {
-        self.header_block.decode_state.is_over_size
+        self.header_block
+            .decode_state
+            .is_over_size
     }
 
     pub fn into_parts(self) -> (Pseudo, HeaderMap) {
@@ -306,6 +308,15 @@ impl Headers {
 
     pub fn into_fields(self) -> HeaderMap {
         self.header_block.fields
+    }
+
+    /// Removes `100-continue` from every `Expect` field value.
+    ///
+    /// Returns `true` if at least one `100-continue` token was removed.
+    pub(crate) fn strip_expect_100_continue(&mut self) -> bool {
+        self.header_block
+            .fields
+            .remove_value_token_on_key_all(EXPECT, b"100-continue")
     }
 
     pub fn encode(
@@ -385,8 +396,7 @@ pub(crate) fn content_length_values(
     fields: &HeaderMap,
 ) -> impl Iterator<Item = &[u8]> {
     fields
-        .iter()
-        .filter(|h| h.key_as_ref().eq_ignore_ascii_case(CONTENT_LENGTH))
+        .header_key_position_all(CONTENT_LENGTH)
         .map(Hmap::value_as_ref)
 }
 
@@ -541,7 +551,9 @@ impl PushPromise {
     }
 
     pub fn is_over_size(&self) -> bool {
-        self.header_block.decode_state.is_over_size
+        self.header_block
+            .decode_state
+            .is_over_size
     }
 
     pub fn encode(
@@ -934,8 +946,8 @@ impl HeaderBlock {
         decoder: &mut hpack::Decoder,
         end_headers: bool,
     ) -> Result<(), Error> {
-        let max_header_list_abuse_size =
-            max_header_list_size.saturating_mul(MAX_HEADER_LIST_ABUSE_MULTIPLIER);
+        let max_header_list_abuse_size = max_header_list_size
+            .saturating_mul(MAX_HEADER_LIST_ABUSE_MULTIPLIER);
 
         let state = &mut self.decode_state;
 
@@ -1043,7 +1055,9 @@ impl HeaderBlock {
 
         encoder.encode(headers, &mut hpack);
 
-        EncodingHeaderBlock { hpack }
+        EncodingHeaderBlock {
+            hpack,
+        }
     }
 }
 
@@ -1055,16 +1069,12 @@ mod test {
 
     #[test]
     fn decoded_size_includes_all_fragments() {
-        let mut headers = Headers::new(
-            StreamId::ZERO,
-            Pseudo::default(),
-            HeaderMap::new(),
-        );
+        let mut headers =
+            Headers::new(StreamId::ZERO, Pseudo::default(), HeaderMap::new());
         let mut encoder = Encoder::default();
         let mut decoder = hpack::Decoder::new(4096);
         let mut payload = BytesMut::new();
-        let method: hpack::Header =
-            hpack::Header::Method(Method::CONNECT);
+        let method: hpack::Header = hpack::Header::Method(Method::CONNECT);
         let protocol: hpack::Header =
             hpack::Header::Protocol(Protocol::from("websocket"));
 
@@ -1078,21 +1088,23 @@ mod test {
             .load_hpack(&mut payload, 1024, &mut decoder, false)
             .unwrap();
         assert_eq!(
-            headers.header_block.decode_state.decoded_size,
+            headers
+                .header_block
+                .decode_state
+                .decoded_size,
             method.len() + protocol.len()
         );
 
-        let path: hpack::Header =
-            hpack::Header::Path(BytesStr::from("/"));
-        encoder.encode(
-            std::iter::once(path.clone().into()),
-            &mut payload,
-        );
+        let path: hpack::Header = hpack::Header::Path(BytesStr::from("/"));
+        encoder.encode(std::iter::once(path.clone().into()), &mut payload);
         headers
             .load_hpack(&mut payload, 1024, &mut decoder, true)
             .unwrap();
         assert_eq!(
-            headers.header_block.decode_state.decoded_size,
+            headers
+                .header_block
+                .decode_state
+                .decoded_size,
             method.len() + protocol.len() + path.len()
         );
     }

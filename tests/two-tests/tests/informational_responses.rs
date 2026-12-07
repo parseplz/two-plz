@@ -28,7 +28,11 @@ async fn send_100_continue() {
 
         // Expect final response
         client
-            .recv_frame(frames::headers(1).response(StatusCode::OK).eos())
+            .recv_frame(
+                frames::headers(1)
+                    .response(StatusCode::OK)
+                    .eos(),
+            )
             .await;
     };
 
@@ -62,6 +66,69 @@ async fn send_100_continue() {
 }
 
 #[tokio::test]
+async fn auto_send_100_continue_when_expect_header_present() {
+    support::trace_init!();
+    let (io, mut client) = mock::new();
+
+    let client = async move {
+        let settings = client.assert_server_handshake().await;
+        assert_default_settings!(settings);
+
+        // Request headers with `Expect: 100-continue`, no END_STREAM.
+        client
+            .send_frame(
+                frames::headers(1)
+                    .request("POST", "https", "example.com", "/")
+                    .field("expect", "100-continue"),
+            )
+            .await;
+
+        // The server must send the interim response before the body.
+        // Waiting for it here is what used to deadlock: `accept()` did
+        // not return until END_STREAM, but the client was waiting for
+        // the `100` before sending its body.
+        client
+            .recv_frame(frames::headers(1).response(StatusCode::CONTINUE))
+            .await;
+
+        // Now the client can send the body.
+        client
+            .send_frame(frames::data(1, &b"request body"[..]).eos())
+            .await;
+
+        client
+            .recv_frame(
+                frames::headers(1)
+                    .response(StatusCode::OK)
+                    .eos(),
+            )
+            .await;
+    };
+
+    let srv = async move {
+        let mut srv = ServerBuilder::new()
+            .handshake(io)
+            .await
+            .expect("handshake");
+        let (req, mut stream) = srv.accept().await.unwrap().unwrap();
+
+        assert_eq!(req.method(), &Method::POST);
+
+        let rsp = Response::builder()
+            .status(200)
+            .build()
+            .unwrap();
+        stream.send_response(rsp).unwrap();
+
+        assert!(srv.accept().await.is_none());
+    };
+
+    tokio::time::timeout(Duration::from_secs(5), join(client, srv))
+        .await
+        .expect("timed out waiting for auto 100 Continue");
+}
+
+#[tokio::test]
 async fn send_103_early_hints() {
     support::trace_init!();
     let (io, mut client) = mock::new();
@@ -90,7 +157,11 @@ async fn send_103_early_hints() {
             .await;
 
         client
-            .recv_frame(frames::headers(1).response(StatusCode::OK).eos())
+            .recv_frame(
+                frames::headers(1)
+                    .response(StatusCode::OK)
+                    .eos(),
+            )
             .await;
     };
 
@@ -160,7 +231,11 @@ async fn send_multiple_informational_responses() {
             .await;
 
         client
-            .recv_frame(frames::headers(1).response(StatusCode::OK).eos())
+            .recv_frame(
+                frames::headers(1)
+                    .response(StatusCode::OK)
+                    .eos(),
+            )
             .await;
     };
 
@@ -222,7 +297,11 @@ async fn invalid_informational_status_returns_error() {
             .await;
 
         client
-            .recv_frame(frames::headers(1).response(StatusCode::OK).eos())
+            .recv_frame(
+                frames::headers(1)
+                    .response(StatusCode::OK)
+                    .eos(),
+            )
             .await;
     };
 
@@ -275,7 +354,11 @@ async fn send_informational_after_send_response_returns_error() {
             .await;
 
         client
-            .recv_frame(frames::headers(1).response(StatusCode::OK).eos())
+            .recv_frame(
+                frames::headers(1)
+                    .response(StatusCode::OK)
+                    .eos(),
+            )
             .await;
     };
 
@@ -355,24 +438,22 @@ async fn client_poll_informational_responses_none() {
 
         let response_fut = async move {
             // Poll for informational responses
-            loop {
-                match poll_fn(|cx| response_future.poll_informational(cx))
-                    .await
-                {
-                    Some(Ok(rsp)) => {
-                        panic!("Unexpected informational response {:?}", rsp)
-                    }
-                    Some(Err(e)) => {
-                        panic!("Error polling informational: {:?}", e)
-                    }
-                    None => break,
+            match poll_fn(|cx| response_future.poll_informational(cx)).await {
+                Some(Ok(rsp)) => {
+                    panic!("Unexpected informational response {:?}", rsp)
                 }
+                Some(Err(e)) => {
+                    panic!("Error polling informational: {:?}", e)
+                }
+                None => (),
             }
             // Let the server continue sending responses
             sync_sender.send(()).unwrap();
 
             // Get the final response
-            let response = response_future.await.expect("response error");
+            let response = response_future
+                .await
+                .expect("response error");
             assert_eq!(response.status(), &StatusCode::OK);
             assert_eq!(
                 response.body_as_ref().unwrap().as_ref(),
@@ -409,8 +490,12 @@ async fn client_poll_informational_responses() {
         )
         .await;
 
-        srv.send_frame(frames::headers(1).response(StatusCode::OK).eos())
-            .await;
+        srv.send_frame(
+            frames::headers(1)
+                .response(StatusCode::OK)
+                .eos(),
+        )
+        .await;
     };
 
     let client = async move {
@@ -427,25 +512,21 @@ async fn client_poll_informational_responses() {
         };
 
         let response_fut = async move {
-            loop {
-                match poll_fn(|cx| response_future.poll_informational(cx)).await
-                {
-                    Some(Ok(info_response)) => {
-                        assert_eq!(*info_response.status(), 103);
-                        assert_eq!(
-                            info_response
-                                .headers()
-                                .value_of_key("link")
-                                .unwrap(),
-                            b"</style.css>; rel=preload"
-                        );
-                        break;
-                    }
-                    Some(Err(e)) => {
-                        panic!("Error polling informational: {:?}", e)
-                    }
-                    None => break,
+            match poll_fn(|cx| response_future.poll_informational(cx)).await {
+                Some(Ok(info_response)) => {
+                    assert_eq!(*info_response.status(), 103);
+                    assert_eq!(
+                        info_response
+                            .headers()
+                            .value_of_key("link")
+                            .unwrap(),
+                        b"</style.css>; rel=preload"
+                    );
                 }
+                Some(Err(e)) => {
+                    panic!("Error polling informational: {:?}", e)
+                }
+                None => (),
             }
 
             let response = response_future
@@ -552,10 +633,8 @@ async fn client_recv_response_multiple_informational_then_final() {
     support::trace_init!();
     let (io, mut srv) = mock::new();
 
-    let (continue_tx, continue_rx) =
-        tokio::sync::oneshot::channel::<()>();
-    let (hints_tx, hints_rx) =
-        tokio::sync::oneshot::channel::<()>();
+    let (continue_tx, continue_rx) = tokio::sync::oneshot::channel::<()>();
+    let (hints_tx, hints_rx) = tokio::sync::oneshot::channel::<()>();
 
     let srv = async move {
         let settings = srv.assert_client_handshake().await;
@@ -570,7 +649,9 @@ async fn client_recv_response_multiple_informational_then_final() {
 
         srv.send_frame(frames::headers(1).response(StatusCode::CONTINUE))
             .await;
-        continue_rx.await.expect("client received 100");
+        continue_rx
+            .await
+            .expect("client received 100");
 
         srv.send_frame(
             frames::headers(1)
@@ -578,10 +659,16 @@ async fn client_recv_response_multiple_informational_then_final() {
                 .field("link", "</style.css>; rel=preload; as=style"),
         )
         .await;
-        hints_rx.await.expect("client received 103");
+        hints_rx
+            .await
+            .expect("client received 103");
 
-        srv.send_frame(frames::headers(1).response(StatusCode::OK).eos())
-            .await;
+        srv.send_frame(
+            frames::headers(1)
+                .response(StatusCode::OK)
+                .eos(),
+        )
+        .await;
     };
 
     let client = async move {
@@ -614,7 +701,10 @@ async fn client_recv_response_multiple_informational_then_final() {
                 .expect("second response error");
             assert_eq!(response.status().as_u16(), 103);
             assert_eq!(
-                response.headers().value_of_key("link").unwrap(),
+                response
+                    .headers()
+                    .value_of_key("link")
+                    .unwrap(),
                 b"</style.css>; rel=preload; as=style"
             );
             hints_tx.send(()).unwrap();
@@ -627,7 +717,10 @@ async fn client_recv_response_multiple_informational_then_final() {
             assert_eq!(response.status(), &StatusCode::OK);
 
             assert!(
-                responses.recv_response().await.is_none(),
+                responses
+                    .recv_response()
+                    .await
+                    .is_none(),
                 "stream must end after the final response"
             );
         };
@@ -680,8 +773,9 @@ async fn client_await_skips_multiple_informational_responses() {
             .await
             .expect("handshake");
 
-        let response_future =
-            client.send_request(build_test_request()).unwrap();
+        let response_future = client
+            .send_request(build_test_request())
+            .unwrap();
 
         // Deliberately await the Future, not the Stream/recv_response API.
         // Both 1xx responses must be skipped and only the final 200 returned.
