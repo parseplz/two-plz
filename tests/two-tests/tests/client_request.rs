@@ -2442,3 +2442,50 @@ async fn frame_on_pending_open_stream_is_conn_error() {
         join(srv_fut, client_fut).await;
     }
 }
+
+#[tokio::test]
+async fn client_enforces_max_header_list_size_before_settings_ack() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+
+    let srv_fut = async move {
+        srv.send_frame(frames::settings()).await;
+        srv.read_preface().await.unwrap();
+        srv.recv_frame(
+            frames::settings()
+                .max_header_list_size(40)
+                .disable_push(),
+        )
+        .await;
+        srv.recv_frame(frames::settings_ack()).await;
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+
+        // Send oversized response headers before ACKing client's SETTINGS.
+        srv.send_frame(
+            frames::headers(1)
+                .response(200)
+                .field("x-too-big", "a".repeat(64)),
+        )
+        .await;
+        srv.recv_frame(frames::reset(1).protocol_error()).await;
+    };
+
+    let client_fut = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .max_header_list_size(40)
+            .handshake(io)
+            .await
+            .unwrap();
+
+        let resp_fut = client.send_request(build_test_request()).unwrap();
+        let partial = conn.drive(resp_fut).await.unwrap_err();
+        assert_eq!(partial.err().reason(), Some(Reason::PROTOCOL_ERROR));
+    };
+
+    join(srv_fut, client_fut).await;
+}

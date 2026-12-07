@@ -1524,3 +1524,91 @@ async fn serve_response_empty_body() {
 
     join(client, srv).await;
 }
+
+#[tokio::test]
+async fn reject_malformed_path() {
+    support::trace_init!();
+    let (mock, mut client) = mock::new();
+
+    let client = async move {
+        let settings = client.assert_server_handshake().await;
+        assert_default_settings!(settings);
+
+        client
+            .send_frame(
+                frames::headers(1)
+                    .pseudo(Pseudo {
+                        method: Method::GET.into(),
+                        scheme: util::byte_str("https").into(),
+                        authority: util::byte_str("example.com").into(),
+                        path: util::byte_str("/bad path").into(),
+                        ..Default::default()
+                    })
+                    .eos(),
+            )
+            .await;
+
+        client
+            .recv_frame(frames::reset(1).protocol_error())
+            .await;
+    };
+
+    let srv = async move {
+        let mut s = ServerBuilder::new().handshake(mock).await.unwrap();
+        assert!(s.accept().await.is_none());
+    };
+
+    join(client, srv).await;
+}
+
+#[tokio::test]
+async fn server_enforces_max_header_list_size_before_settings_ack() {
+    support::trace_init!();
+    let (mock, mut client) = mock::new();
+
+    let client = async move {
+        client.write_preface().await;
+        client.send_frame(frames::settings()).await;
+        client
+            .recv_frame(
+                frames::settings()
+                    .max_header_list_size(64)
+                    .disable_push(),
+            )
+            .await;
+        client.recv_frame(frames::settings_ack()).await;
+
+        // Send abusive headers before sending SETTINGS ACK to the server.
+        client
+            .send_frame(
+                frames::headers(1)
+                    .request("GET", "https", "example.com", "/")
+                    .field("x-abuse", "a".repeat(200))
+                    .eos(),
+            )
+            .await;
+
+        client
+            .recv_frame(
+                frames::go_away(0)
+                    .calm()
+                    .data("header_list_way_too_large"),
+            )
+            .await;
+    };
+
+    let srv = async move {
+        let mut s = ServerBuilder::new()
+            .max_header_list_size(64)
+            .handshake(mock)
+            .await
+            .unwrap();
+
+        let err = s.next().await.unwrap().expect_err("server");
+        assert!(err.is_go_away());
+        assert!(err.is_library());
+        assert_eq!(err.reason(), Some(Reason::ENHANCE_YOUR_CALM));
+    };
+
+    join(client, srv).await;
+}

@@ -63,7 +63,7 @@ where
             .await
             .ctx("write preface")?;
 
-        let mut codec = Codec::new(io);
+        let mut codec = Self::codec_with_local_settings(io, &local_settings);
 
         // 2. Send local SETTINGS
         codec
@@ -83,7 +83,7 @@ where
         io: T,
         local_settings: Settings,
     ) -> Result<(Codec<T, Bytes>, Settings), PrefaceError> {
-        let mut codec = Codec::new(io);
+        let mut codec = Self::codec_with_local_settings(io, &local_settings);
 
         // 1. Send local SETTINGS
         codec
@@ -158,6 +158,20 @@ where
                 source: e,
             }),
         }
+    }
+
+    fn codec_with_local_settings(
+        io: T,
+        local_settings: &Settings,
+    ) -> Codec<T, Bytes> {
+        let mut codec = Codec::new(io);
+        if let Some(max) = local_settings.max_frame_size() {
+            codec.set_max_recv_frame_size(max as usize);
+        }
+        if let Some(max) = local_settings.max_header_list_size() {
+            codec.set_max_recv_header_list_size(max as usize);
+        }
+        codec
     }
 
     fn apply_peer_settings(codec: &mut Codec<T, Bytes>, settings: &Settings) {

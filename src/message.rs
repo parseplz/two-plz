@@ -148,7 +148,14 @@ pub(crate) fn frames_to_request(
         if is_connect && !has_protocol {
             malformed!("malformed headers| :scheme in CONNECT");
         }
-        let scheme = Scheme::try_from(scheme.as_str()).unwrap();
+        let scheme = match Scheme::try_from(scheme.as_str()) {
+            Ok(scheme) => scheme,
+            Err(why) => malformed!(
+                "malformed headers| malformed scheme ({:?}): {}",
+                scheme,
+                why,
+            ),
+        };
 
         // It's not possible to build an `Uri` from a scheme and path. So,
         // after validating is was a valid scheme, we just have to drop it
@@ -175,7 +182,14 @@ pub(crate) fn frames_to_request(
         malformed!("malformed headers| missing path in extended CONNECT");
     }
 
-    let uri = uri_b.build().unwrap();
+    let uri = match uri_b.build() {
+        Ok(uri) => uri,
+        Err(why) => malformed!(
+            "error building request: {}; stream={:?}",
+            why,
+            stream_id,
+        ),
+    };
     b = b.uri(uri);
     b = b.headers(headers);
 
