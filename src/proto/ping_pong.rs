@@ -23,12 +23,14 @@ pub struct PingHandler {
 pub struct PendingPing {
     payload: PingPayload,
     sent: bool,
+    is_shutdown: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum PingAction {
     MustAck,
     Unknown,
+    Matched(PingPayload),
     Shutdown,
 }
 
@@ -45,8 +47,12 @@ impl PingHandler {
         }
 
         if let Some(pending) = self.pending_ping.take() {
-            if pending.payload == Ping::SHUTDOWN {
-                return PingAction::Shutdown;
+            if &pending.payload == ping.payload() {
+                if pending.is_shutdown {
+                    trace!("recv PING SHUTDOWN ack");
+                    return PingAction::Shutdown;
+                }
+                return PingAction::Matched(pending.payload);
             }
 
             // if not the payload we expected, put it back.
@@ -100,6 +106,7 @@ impl PingHandler {
         self.pending_ping = Some(PendingPing {
             payload: Ping::SHUTDOWN,
             sent: false,
+            is_shutdown: true,
         });
     }
 
@@ -107,12 +114,56 @@ impl PingHandler {
         self.pending_ping = Some(PendingPing {
             payload,
             sent: false,
+            is_shutdown: false,
         });
     }
+}
 
-    pub fn pending_ping_payload(&mut self) -> Option<PingPayload> {
-        self.pending_ping
-            .take()
-            .map(|pending_ping| pending_ping.payload)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handle_shutdown_requires_matching_payload() {
+        let mut handler = PingHandler::new();
+        handler.ping_shutdown();
+
+        assert_eq!(handler.handle(Ping::pong([0; 8])), PingAction::Unknown);
+        assert_eq!(
+            handler.handle(Ping::pong(Ping::SHUTDOWN)),
+            PingAction::Shutdown,
+        );
+        assert_eq!(
+            handler.handle(Ping::pong(Ping::SHUTDOWN)),
+            PingAction::Unknown,
+        );
+    }
+
+    #[test]
+    fn handle_matched_non_shutdown_payload() {
+        let mut handler = PingHandler::new();
+        let payload = [1; 8];
+        handler.send_ping(payload);
+
+        assert_eq!(handler.handle(Ping::pong([2; 8])), PingAction::Unknown);
+        assert_eq!(
+            handler.handle(Ping::pong(payload)),
+            PingAction::Matched(payload),
+        );
+        assert_eq!(
+            handler.handle(Ping::pong(payload)),
+            PingAction::Unknown,
+        );
+    }
+
+    #[test]
+    fn send_ping_shutdown_payload_does_not_trigger_shutdown() {
+        let mut handler = PingHandler::new();
+        handler.send_ping(Ping::SHUTDOWN);
+
+        assert_eq!(
+            handler.handle(Ping::pong(Ping::SHUTDOWN)),
+            PingAction::Matched(Ping::SHUTDOWN),
+        );
     }
 }

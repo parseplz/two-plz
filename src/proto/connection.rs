@@ -210,12 +210,9 @@ where
             Frame::Ping(ping) => {
                 use PingAction::*;
                 match self.ping_handler.handle(ping) {
-                    MustAck => (),
-                    Unknown => {
-                        if self.is_spa
-                            && let Some(payload) =
-                                self.ping_handler.pending_ping_payload()
-                        {
+                    MustAck | Unknown => (),
+                    Matched(payload) => {
+                        if self.is_spa {
                             self.streams.recvd_ping(&payload, cx);
                         }
                     }

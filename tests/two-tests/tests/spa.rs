@@ -765,3 +765,94 @@ async fn spa_basic_post_conn_window(#[case] mode: Mode) {
 
     join(srv_fut, client_fut).await;
 }
+
+#[rstest]
+#[case::standard(Mode::ping())]
+#[case::enhanced(Mode::enhanced())]
+#[tokio::test]
+async fn spa_ignores_mismatched_ping_ack(#[case] mode: Mode) {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+    let (done_tx, done_rx) = oneshot::channel::<()>();
+    let n = 2;
+    let mode_clone = mode.clone();
+
+    let srv_fut = async move {
+        let settings = srv
+            .assert_client_handshake_with_settings_and_initial_ping(
+                frame::Settings::default(),
+                matches!(mode_clone, Mode::EnhancedPing(..)),
+            )
+            .await;
+        assert_default_settings!(settings);
+
+        for i in (1..2 * n).step_by(2) {
+            srv.recv_frame(frames::headers(i).request(
+                "POST",
+                "https",
+                "http2.akamai.com",
+                "/",
+            ))
+            .await;
+        }
+        for i in (1..2 * n).step_by(2) {
+            srv.recv_frame(frames::data(i, "hell")).await;
+        }
+
+        let Frame::Ping(ping) = srv.recv_frame_raw().await else {
+            panic!("expected SPA ping");
+        };
+        assert!(!ping.is_ack());
+        let payload = ping.into_payload();
+        let mut wrong = payload;
+        wrong[0] = wrong[0].wrapping_add(1);
+
+        srv.send_frame(frames::ping(wrong).pong()).await;
+        srv.ping_pong([7; 8]).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), srv.next())
+                .await
+                .is_err()
+        );
+
+        srv.send_frame(frames::ping(payload).pong()).await;
+        for i in (1..2 * n).step_by(2) {
+            srv.recv_frame(frames::data(i, "o").eos()).await;
+        }
+        for i in (1..2 * n).step_by(2) {
+            srv.send_frame(frames::headers(i).response(200).eos())
+                .await;
+        }
+        let _ = done_rx.await;
+    };
+
+    let client_fut = async move {
+        let (conn, mut client) = ClientBuilder::new()
+            .single_packet_attack_mode(mode)
+            .handshake(io)
+            .await
+            .unwrap();
+        let conn_handle = tokio::spawn(async move {
+            conn.await.expect("h2 driver crashed");
+        });
+
+        let req = build_test_request_post("http2.akamai.com");
+        let requests = vec![req.clone(), req];
+        let results: Vec<_> = client
+            .spa(requests)
+            .into_iter()
+            .filter_map(Result::ok)
+            .collect::<FuturesUnordered<_>>()
+            .collect()
+            .await;
+        assert_eq!(results.len(), n as usize);
+        for res in results {
+            assert_eq!(*res.unwrap().status(), 200);
+        }
+        let _ = done_tx.send(());
+        drop(client);
+        let _ = conn_handle.await;
+    };
+
+    join(srv_fut, client_fut).await;
+}
