@@ -5,9 +5,6 @@ COPY . .
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates curl \
-    && rm -rf /var/lib/apt/lists/* \
-    && curl --fail --location https://mise.run | sh \
-    && chmod +x .mise/tasks/*
+    && rm -rf /var/lib/apt/lists/*
 
-ENV PATH="/root/.local/bin:${PATH}"
-CMD ["mise", "run", "test:conformance"]
+CMD ["bash", "ci/conformance.sh"]

@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-#MISE description="Run h2spec against the HTTP/2 server"
-#MISE sources=["Cargo.toml", "Cargo.lock", "src/**/*.rs", "examples/h2spec_server.rs", ".mise/tasks/test/conformance"]
-#MISE outputs={ auto = true }
 
 set -euo pipefail
 
@@ -33,7 +30,7 @@ if [[ -z "${h2spec_bin}" ]]; then
                 archive="h2spec_linux_amd64.tar.gz"
                 ;;
             *)
-                echo "test:conformance requires Linux x86_64." >&2
+                echo "ci/conformance.sh requires Linux x86_64." >&2
                 exit 1
                 ;;
         esac
