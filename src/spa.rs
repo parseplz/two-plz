@@ -115,7 +115,7 @@ impl SpaTracker {
     where
         T: AsyncWrite + Unpin,
     {
-        if !dst.write_buf_empty() {
+        if !dst.write_buf_empty() || !dst.has_send_capacity() {
             ready!(dst.flush(cx))?;
         }
         let size = self.pending_spa.len() * 10;

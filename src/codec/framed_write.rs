@@ -189,7 +189,8 @@ impl<T, B> FramedWrite<T, B> {
 
     pub fn inc_write_buffer(&mut self, size: usize) {
         trace!("write buffer inc| {size}");
-        self.encoder.buf_mut().reserve(size);
+        let min_cap = self.encoder.min_buffer_capacity;
+        self.encoder.buf_mut().reserve(size + min_cap);
     }
 }
 
@@ -270,7 +271,7 @@ where
 
     fn buffer(&mut self, item: Frame<B>) -> Result<(), UserError> {
         // Ensure that we have enough capacity to accept the write.
-        // assert!(self.has_capacity());
+        assert!(self.has_capacity());
         let span = tracing::trace_span!("FramedWrite::buffer", frame = ?item);
         let _e = span.enter();
         tracing::debug!(frame = ?item, "send");
@@ -412,5 +413,39 @@ mod unstable {
         pub fn get_ref(&self) -> &T {
             &self.inner
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::{self, StreamId};
+    use bytes::Bytes;
+
+    #[test]
+    fn inc_write_buffer_preserves_capacity_for_spa_batch() {
+        let (io, _peer) = tokio::io::duplex(4096);
+        let mut fw: FramedWrite<_, Bytes> = FramedWrite::new(io);
+        let count = 2_000usize;
+        fw.inc_write_buffer(count * 10);
+        for i in 0..count {
+            let id = StreamId::from((i as u32) * 2 + 1);
+            let mut frame = frame::Data::new(id, Bytes::from_static(b"a"));
+            frame.set_end_stream(true);
+            assert!(fw.has_capacity());
+            fw.buffer(frame.into()).unwrap();
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn buffer_panics_when_no_capacity() {
+        let (io, _peer) = tokio::io::duplex(4096);
+        let mut fw: FramedWrite<_, Bytes> = FramedWrite::new(io);
+        let big = frame::Data::new(1.into(), Bytes::from(vec![0u8; 2_048]));
+        fw.buffer(big.into()).unwrap();
+        assert!(!fw.has_capacity());
+        let ping = frame::Ping::new([1u8; 8]);
+        let _ = fw.buffer(ping.into());
     }
 }
