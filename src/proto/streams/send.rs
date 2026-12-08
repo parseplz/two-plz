@@ -678,6 +678,7 @@ impl Send {
             trace!("dropping| {:?}", frame);
         }
         stream.remaining_data_len = None;
+        stream.is_sending_trailer = false;
     }
 
     // ===== polling =====
@@ -914,8 +915,11 @@ impl Send {
                             );
                             self.try_assign_capacity(&mut stream);
                         }
-                        if stream.is_sending_trailer {
+                        if stream.is_sending_trailer
+                            && header.is_end_stream()
+                        {
                             stream.state.send_close();
+                            stream.is_sending_trailer = false;
                         }
                         Frame::Headers(header)
                     }

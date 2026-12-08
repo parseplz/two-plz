@@ -517,6 +517,7 @@ pub fn queue_body_trailer(
 
     if let Some(frame) = trailer_frame {
         trace!("added| trailer");
+        stream.is_sending_trailer = true;
         stream
             .pending_send
             .push_back(send_buffer, frame.into());

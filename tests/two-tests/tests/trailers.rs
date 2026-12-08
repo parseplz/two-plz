@@ -251,3 +251,133 @@ async fn send_response_trailers_rejects_connection_specific_headers() {
 
     join(client_fut, srv_fut).await;
 }
+
+#[tokio::test]
+async fn send_trailers_no_body_closes_stream() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+
+    let srv_fut = async move {
+        let settings = srv
+            .assert_client_handshake_with_settings(
+                frames::settings().max_concurrent_streams(1),
+            )
+            .await;
+        assert_default_settings!(settings);
+
+        for (id, val) in [(1, "1"), (3, "2")] {
+            srv.recv_frame(frames::headers(id).request(
+                "GET",
+                "https",
+                "http2.akamai.com",
+                "/",
+            ))
+            .await;
+            srv.recv_frame(
+                frames::headers(id)
+                    .field("x-trailer", val)
+                    .eos(),
+            )
+            .await;
+            srv.send_frame(frames::headers(id).response(200).eos())
+                .await;
+            srv.ping_pong([id as u8; 8]).await;
+        }
+    };
+
+    let client_fut = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .expect("handshake");
+
+        for val in ["1", "2"] {
+            let mut req = build_test_request();
+            let mut trailers = HeaderMap::new();
+            trailers.insert("x-trailer", val);
+            req.set_trailers(trailers);
+
+            let resp_fut = client.send_request(req).expect("send request");
+            let resp = tokio::time::timeout(
+                Duration::from_secs(1),
+                conn.drive(resp_fut),
+            )
+            .await
+            .expect("concurrency slot should be released")
+            .expect("response");
+            assert_eq!(resp.status(), &StatusCode::OK);
+        }
+
+        drop(client);
+        conn.await.expect("connection closed cleanly");
+    };
+
+    join(srv_fut, client_fut).await;
+}
+
+#[tokio::test]
+async fn send_response_trailers_no_body_closes_stream() {
+    support::trace_init!();
+    let (io, mut client) = mock::new();
+
+    let client_fut = async move {
+        let settings = client.assert_server_handshake().await;
+        assert_frame_eq(
+            settings,
+            frames::settings()
+                .max_concurrent_streams(1)
+                .disable_push(),
+        );
+
+        for (id, val) in [(1, "1"), (3, "2")] {
+            client
+                .send_frame(
+                    frames::headers(id)
+                        .request("GET", "https", "example.com", "/")
+                        .eos(),
+                )
+                .await;
+            client
+                .recv_frame(frames::headers(id).response(200))
+                .await;
+            client
+                .recv_frame(
+                    frames::headers(id)
+                        .field("x-trailer", val)
+                        .eos(),
+                )
+                .await;
+        }
+        client.ping_pong([1; 8]).await;
+    };
+
+    let srv_fut = async move {
+        let mut srv = ServerBuilder::new()
+            .max_concurrent_streams(1)
+            .handshake(io)
+            .await
+            .expect("handshake");
+
+        let mut held = Vec::new();
+        for val in ["1", "2"] {
+            let (_req, mut resp_handle) = srv
+                .accept()
+                .await
+                .expect("accept")
+                .expect("request");
+            let mut resp = build_test_response();
+            let mut trailers = HeaderMap::new();
+            trailers.insert("x-trailer", val);
+            resp.set_trailers(trailers);
+            resp_handle
+                .send_response(resp)
+                .expect("send response");
+            held.push(resp_handle);
+        }
+        drop(held);
+
+        assert!(srv.accept().await.is_none());
+    };
+
+    join(client_fut, srv_fut).await;
+}
