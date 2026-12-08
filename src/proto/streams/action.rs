@@ -82,6 +82,7 @@ impl Actions {
                 .enqueue_reset_expiration(stream, counts);
             // if a RecvStream is parked, ensure it's notified
             stream.notify_recv();
+            self.clear_unobserved_recv_queue(stream, counts);
             Ok(())
         })
     }
@@ -131,6 +132,7 @@ impl Actions {
                     .enqueue_reset_expiration(stream, counts);
                 // if a RecvStream is parked, ensure it's notified
                 stream.notify_recv();
+                self.clear_unobserved_recv_queue(stream, counts);
                 Ok(())
             } else {
                 warn!(
@@ -144,6 +146,25 @@ impl Actions {
             }
         } else {
             res
+        }
+    }
+
+    /// Release buffered receive events when no handle can observe them.
+    ///
+    /// Streams waiting in `pending_accept` still expose their buffered
+    /// `Event::Headers` through `accept()`, even though they have no handle
+    /// yet, so their queue must be preserved. A stream parked in
+    /// `pending_complete` is never handed out until END_STREAM is received;
+    /// after a local reset it can never get there, so its buffered DATA and
+    /// DATA-frame budget would leak for the lifetime of the connection.
+    fn clear_unobserved_recv_queue(
+        &mut self,
+        stream: &mut Ptr,
+        counts: &mut Counts,
+    ) {
+        if stream.ref_count == 0 && !stream.is_pending_accept {
+            self.recv
+                .clear_stream_queue(stream, counts);
         }
     }
 

@@ -837,8 +837,22 @@ impl Recv {
                 .pop_if(stream.store_mut(), |stream| {
                     stream.state.is_recv_end_stream()
                         || stream.state.is_remote_reset()
+                        || stream.state.is_local_error()
                 })
         {
+            // A locally reset stream will never receive END_STREAM, so it
+            // can never become acceptable. Drop it from the queue so it does
+            // not stall the accept ordering of streams behind it; the reset
+            // path has already released any buffered events that no handle
+            // can observe.
+            if !stream.state.is_recv_end_stream()
+                && stream.state.is_local_error()
+            {
+                trace!("locally reset dropping frames| {:?}", stream.id);
+                counts.transition_after(stream);
+                continue;
+            }
+
             if role.is_server() {
                 if stream.state.is_remote_reset() {
                     trace!("remote reset dropping frames| {:?}", stream.id);
