@@ -178,6 +178,7 @@ impl Headers {
     pub fn load(
         head: Head,
         mut src: BytesMut,
+        capacity: usize,
     ) -> Result<(Self, BytesMut), Error> {
         let flags = HeadersFlag(head.flag());
         let mut pad = 0;
@@ -231,7 +232,7 @@ impl Headers {
             stream_id: head.stream_id(),
             stream_dep,
             header_block: HeaderBlock {
-                fields: HeaderMap::new(),
+                fields: HeaderMap::with_capacity(capacity),
                 decode_state: DecodeState::default(),
                 pseudo: Pseudo::default(),
             },
@@ -472,6 +473,7 @@ impl PushPromise {
     pub fn load(
         head: Head,
         mut src: BytesMut,
+        capacity: usize,
     ) -> Result<(Self, BytesMut), Error> {
         let flags = PushPromiseFlag(head.flag());
         let mut pad = 0;
@@ -513,7 +515,7 @@ impl PushPromise {
         let frame = PushPromise {
             flags,
             header_block: HeaderBlock {
-                fields: HeaderMap::new(),
+                fields: HeaderMap::with_capacity(capacity),
                 decode_state: DecodeState::default(),
                 pseudo: Pseudo::default(),
             },

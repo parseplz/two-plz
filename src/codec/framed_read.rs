@@ -21,6 +21,8 @@ use tokio_util::codec::{LengthDelimitedCodec, LengthDelimitedCodecError};
 // 16 MB "sane default" taken from golang http2
 const DEFAULT_SETTINGS_MAX_HEADER_LIST_SIZE: usize = 16 << 20;
 
+const MAX_FIELDS_HINT: usize = 64;
+
 #[derive(Debug)]
 pub struct FramedRead<T> {
     inner: InnerFramedRead<T, LengthDelimitedCodec>,
@@ -36,6 +38,10 @@ struct FrameDecoder {
     max_header_list_size: usize,
 
     max_continuation_frames: usize,
+
+    /// Moving average of the field count of recent header blocks, used to
+    /// size the next block's `HeaderMap` so decoding it doesn't rehash.
+    fields_hint: usize,
 
     partial: Option<Partial>,
 }
@@ -138,8 +144,17 @@ impl FrameDecoder {
                 max_header_list_size,
                 max_frame_size,
             ),
+            fields_hint: 0,
             partial: None,
         }
+    }
+
+    fn update_fields_hint(&mut self, len: usize) {
+        // The newest block weighs 1/4. Rounding up keeps a steady count from
+        // decaying, and the cap bounds what one huge block makes later ones
+        // reserve.
+        let len = len.min(MAX_FIELDS_HINT);
+        self.fields_hint = (self.fields_hint * 3 + len + 3) / 4;
     }
 
     fn set_max_frame_size(&mut self, val: usize) {
@@ -197,7 +212,8 @@ fn decode_frame(
             $bytes.advance(frame::HEADER_LEN);
 
             // Parse the header frame w/o parsing the payload
-            let (mut frame, mut payload) = match frame::$frame::load($head, $bytes) {
+            let (mut frame, mut payload) =
+                match frame::$frame::load($head, $bytes, decoder.fields_hint) {
                 Ok(res) => res,
                 Err(frame::Error::InvalidDependencyId) => {
                     proto_err!(stream: "invalid HEADERS dependency ID");
@@ -462,6 +478,10 @@ fn decode_frame(
         }
     };
 
+    if let Frame::Headers(ref headers) = frame {
+        decoder.update_fields_hint(headers.fields().iter().len());
+    }
+
     Ok(Some(frame))
 }
 
@@ -564,5 +584,52 @@ impl<T> From<Continuable> for Frame<T> {
                 push.into()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::BufMut;
+
+    fn encoded_headers_frame(num_fields: usize) -> BytesMut {
+        let mut payload = BytesMut::new();
+        payload.put_u8(0x88); // indexed `:status: 200`
+        for _ in 0..num_fields {
+            payload.extend_from_slice(&[0x00, 0x01, b'x', 0x01, b'v']);
+        }
+        let mut buf = BytesMut::with_capacity(frame::HEADER_LEN + payload.len());
+        let len = payload.len() as u32;
+        buf.put_slice(&len.to_be_bytes()[1..]);
+        buf.put_u8(0x01); // Kind::Headers
+        buf.put_u8(0x04); // END_HEADERS
+        buf.put_u32(1);
+        buf.extend_from_slice(&payload);
+        buf
+    }
+
+    #[test]
+    fn fields_hint_tracks_and_caps_header_counts() {
+        let mut decoder = FrameDecoder::new(DEFAULT_MAX_FRAME_SIZE as usize);
+        assert_eq!(decoder.fields_hint, 0);
+
+        let frame = decoder.decode(encoded_headers_frame(20)).unwrap();
+        assert!(matches!(
+            frame,
+            Some(Frame::Headers(h)) if h.fields().iter().len() == 20
+        ));
+        assert_eq!(decoder.fields_hint, 5);
+
+        let frame = decoder.decode(encoded_headers_frame(200)).unwrap();
+        assert!(matches!(
+            frame,
+            Some(Frame::Headers(h)) if h.fields().iter().len() == 200
+        ));
+        assert_eq!(decoder.fields_hint, 20);
+
+        decoder.update_fields_hint(20);
+        assert_eq!(decoder.fields_hint, 20);
+        decoder.update_fields_hint(0);
+        assert_eq!(decoder.fields_hint, 15);
     }
 }
