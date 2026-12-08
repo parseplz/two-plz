@@ -818,8 +818,8 @@ impl Iterator for Iter {
 
         self.fields.next().map(|h| {
             let (name, value) = h.into_inner();
-            let name = Some(BytesStr::try_from(name).unwrap());
-            let value = BytesStr::try_from(value).unwrap();
+            let name = Some(BytesStr::from(name));
+            let value = BytesStr::from(value);
             Field {
                 name,
                 value,
@@ -1066,6 +1066,7 @@ impl HeaderBlock {
 #[cfg(test)]
 mod test {
     use super::*;
+    use bytes::Bytes;
     use crate::frame;
     use crate::hpack::{Encoder, huffman};
 
@@ -1369,5 +1370,36 @@ mod test {
                 }
             );
         }
+    }
+
+    #[test]
+    fn encodes_and_decodes_malformed_field_bytes_without_panic() {
+        let mut fields = HeaderMap::new();
+        fields.extend([Header::new(
+            Bytes::from_static(b"X-Bad\xff"),
+            Bytes::from_static(b"val\xff"),
+        )]);
+        let hdrs = Headers::new(StreamId::ZERO, Pseudo::default(), fields);
+        let mut encoder = Encoder::default();
+        let encoded = hdrs.header_block.into_encoding(&mut encoder);
+
+        let mut decoder = hpack::Decoder::new(4096);
+        let mut decoded = Vec::new();
+        let mut hpack = encoded.hpack;
+        let mut cur = Cursor::new(&mut hpack);
+        decoder
+            .decode(&mut cur, |header| {
+                decoded.push(header);
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+
+        assert_eq!(
+            decoded,
+            vec![hpack::Header::Field {
+                name: BytesStr::from(Bytes::from_static(b"X-Bad\xff")),
+                value: BytesStr::from(Bytes::from_static(b"val\xff")),
+            }]
+        );
     }
 }

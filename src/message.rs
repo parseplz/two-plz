@@ -148,7 +148,7 @@ pub(crate) fn frames_to_request(
         if is_connect && !has_protocol {
             malformed!("malformed headers| :scheme in CONNECT");
         }
-        let scheme = match Scheme::try_from(scheme.as_str()) {
+        let scheme = match Scheme::try_from(scheme.as_ref()) {
             Ok(scheme) => scheme,
             Err(why) => malformed!(
                 "malformed headers| malformed scheme ({:?}): {}",
@@ -177,7 +177,7 @@ pub(crate) fn frames_to_request(
         if path.is_empty() {
             malformed!("malformed headers| missing path");
         }
-        uri_b = uri_b.path(path.as_str());
+        uri_b = uri_b.path(path.as_ref());
     } else if is_connect && has_protocol {
         malformed!("malformed headers| missing path in extended CONNECT");
     }

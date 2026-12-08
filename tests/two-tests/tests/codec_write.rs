@@ -270,3 +270,48 @@ async fn write_zero_returns_write_zero_err() {
 
     join(srv, client).await;
 }
+
+#[tokio::test]
+async fn send_malformed_non_utf8_header_without_panic() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+    let raw_val = b"bad-\xff-value";
+
+    let frame = frames::headers(1)
+        .request("GET", "https", "http2.akamai.com", "/")
+        .field("x-raw", &raw_val[..]);
+
+    let srv = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+        srv.recv_frame(frame.eos()).await;
+        srv.send_frame(frames::headers(1).response(204).eos())
+            .await;
+    };
+
+    let client = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .expect("handshake");
+
+        let mut request = build_test_request();
+        let mut headermap = HeaderMap::new();
+        headermap.insert("x-raw", &raw_val[..]);
+        request.set_headers(headermap);
+
+        let req = async {
+            let res = client
+                .send_request(request)
+                .expect("send_request")
+                .await;
+            let response = res.unwrap();
+            assert_eq!(response.status(), &StatusCode::NO_CONTENT);
+        };
+
+        conn.drive(req).await;
+        conn.await.unwrap();
+    };
+
+    join(srv, client).await;
+}

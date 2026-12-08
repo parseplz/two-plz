@@ -42,7 +42,7 @@ pub struct BytesStr(Bytes);
 
 impl<'a> PartialEq<&'a str> for BytesStr {
     fn eq(&self, other: &&'a str) -> bool {
-        self.as_bytes()
+        self.as_ref()
             .eq_ignore_ascii_case(other.as_bytes())
     }
 }
@@ -334,9 +334,16 @@ impl BytesStr {
         Ok(BytesStr(bytes))
     }
 
-    pub(crate) fn as_str(&self) -> &str {
-        // Safety: check valid utf-8 in constructor
-        unsafe { std::str::from_utf8_unchecked(self.0.as_ref()) }
+    pub(crate) fn as_str(&self) -> Result<&str, std::str::Utf8Error> {
+        std::str::from_utf8(self.0.as_ref())
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     pub(crate) fn into_inner(self) -> Bytes {
@@ -353,14 +360,6 @@ impl From<&str> for BytesStr {
 impl From<Bytes> for BytesStr {
     fn from(value: Bytes) -> Self {
         BytesStr(value)
-    }
-}
-
-impl std::ops::Deref for BytesStr {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        self.as_str()
     }
 }
 
@@ -381,5 +380,30 @@ impl TryFrom<&[u8]> for BytesStr {
 
     fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
         Ok(BytesStr::from(str::from_utf8(value)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_utf8_bytes_str_methods_are_safe() {
+        let raw = BytesStr::from(Bytes::from_static(b"X-Raw\xff"));
+        assert_eq!(raw.len(), 6);
+        assert!(!raw.is_empty());
+        assert!(raw.as_str().is_err());
+        assert_ne!(raw, "x-raw");
+        assert_eq!(raw.as_ref(), b"X-Raw\xff");
+
+        let ascii = BytesStr::from(Bytes::from_static(b"X-Custom"));
+        assert_eq!(ascii, "x-custom");
+        assert_eq!(ascii.as_str().unwrap(), "X-Custom");
+
+        let h = Header::Field {
+            name: raw,
+            value: BytesStr::from(Bytes::from_static(b"\x80")),
+        };
+        assert_eq!(h.len(), 32 + 6 + 1);
     }
 }

@@ -24,7 +24,9 @@ impl Protocol {
 
     /// Returns a str representation of the header.
     pub fn as_str(&self) -> &str {
-        self.value.as_str()
+        self.value
+            .as_str()
+            .expect("protocol value is guaranteed to be valid UTF-8")
     }
 
     pub(crate) fn try_from(bytes: Bytes) -> Result<Self, std::str::Utf8Error> {

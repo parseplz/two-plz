@@ -144,7 +144,7 @@ fn key_str(e: &Header) -> &str {
         Header::Field {
             ref name,
             ..
-        } => name.as_str(),
+        } => name.as_str().unwrap(),
         Header::Authority(..) => ":authority",
         Header::Method(..) => ":method",
         Header::Scheme(..) => ":scheme",
@@ -159,11 +159,11 @@ fn value_str(e: &Header) -> &str {
         Header::Field {
             ref value,
             ..
-        } => value.as_str(),
-        Header::Authority(ref v) => v,
+        } => value.as_str().unwrap(),
+        Header::Authority(ref v) => v.as_str().unwrap(),
         Header::Method(ref m) => m.as_str(),
-        Header::Scheme(ref v) => v,
-        Header::Path(ref v) => v,
+        Header::Scheme(ref v) => v.as_str().unwrap(),
+        Header::Path(ref v) => v.as_str().unwrap(),
         Header::Protocol(ref v) => v.as_str(),
         Header::Status(ref v) => v.as_str(),
     }
