@@ -214,69 +214,71 @@ async fn release_capacity_sends_window_update() {
 async fn window_updates_include_padded_length() {
     support::trace_init!();
 
-    // Our manual way of sending padding frames, not supported publicly
-    const PAYLOAD_LEN: usize = 16_378;
-    let mut payload = Vec::with_capacity(PAYLOAD_LEN + 6);
-    payload.push(5);
-    payload.extend_from_slice(&[b'z'; PAYLOAD_LEN][..]);
-    payload.extend_from_slice(&[b'0'; 5][..]);
+    // Test both small padding (5) and maximum HTTP/2 padding (255).
+    for pad_len in [5usize, 255] {
+        let payload_len = 16_384 - (pad_len + 1);
+        let mut payload = Vec::with_capacity(16_384);
+        payload.push(pad_len as u8);
+        payload.extend(std::iter::repeat_n(b'z', payload_len));
+        payload.extend(std::iter::repeat_n(b'0', pad_len));
 
-    let (io, mut srv) = mock::new();
+        let (io, mut srv) = mock::new();
 
-    let client_fut = async move {
-        let (conn, mut client) = ClientBuilder::new()
-            .handshake(io)
-            .await
-            .unwrap();
+        let client_fut = async move {
+            let (conn, mut client) = ClientBuilder::new()
+                .handshake(io)
+                .await
+                .unwrap();
 
-        let request = build_test_request();
-        let resp_fut = client.send_request(request).unwrap();
+            let request = build_test_request();
+            let resp_fut = client.send_request(request).unwrap();
 
-        join(async move { conn.await.expect("client") }, async move {
-            let resp = resp_fut.await.expect("response");
-            assert_eq!(resp.status(), &StatusCode::OK);
-            let body = resp.body_as_ref().unwrap();
-            assert_eq!(body.len(), PAYLOAD_LEN * 4);
-            assert!(body.iter().all(|&b| b == b'z'));
-        })
-        .await;
-    };
+            join(async move { conn.await.expect("client") }, async move {
+                let resp = resp_fut.await.expect("response");
+                assert_eq!(resp.status(), &StatusCode::OK);
+                let body = resp.body_as_ref().unwrap();
+                assert_eq!(body.len(), payload_len * 4);
+                assert!(body.iter().all(|&b| b == b'z'));
+            })
+            .await;
+        };
 
-    let srv_fut = async move {
-        let settings = srv.assert_client_handshake().await;
-        assert_default_settings!(settings);
-        srv.recv_frame(
-            frames::headers(1)
-                .request("GET", "https", "http2.akamai.com", "/")
-                .eos(),
-        )
-        .await;
-        srv.send_frame(frames::headers(1).response(200))
+        let srv_fut = async move {
+            let settings = srv.assert_client_handshake().await;
+            assert_default_settings!(settings);
+            srv.recv_frame(
+                frames::headers(1)
+                    .request("GET", "https", "http2.akamai.com", "/")
+                    .eos(),
+            )
             .await;
-        srv.send_frame(frames::data(1, &payload[..]).padded())
+            srv.send_frame(frames::headers(1).response(200))
+                .await;
+            srv.send_frame(frames::data(1, &payload[..]).padded())
+                .await;
+            srv.send_frame(frames::data(1, &payload[..]).padded())
+                .await;
+            // 2 * (payload_len + pad_len + 1) = 32_768 >= 32_767
+            srv.recv_frame(frames::window_update(0, 32_768))
+                .await;
+            srv.recv_frame(frames::window_update(1, 32_768))
+                .await;
+            srv.send_frame(frames::data(1, &payload[..]).padded())
+                .await;
+            srv.send_frame(
+                frames::data(1, &payload[..])
+                    .padded()
+                    .eos(),
+            )
             .await;
-        srv.send_frame(frames::data(1, &payload[..]).padded())
-            .await;
-        srv.send_frame(frames::data(1, &payload[..]).padded())
-            .await;
-        // 2 * (16_378 + 5 + 1) = 32_768 >= 32_767
-        srv.recv_frame(frames::window_update(0, 32_768))
-            .await;
-        srv.recv_frame(frames::window_update(1, 32_768))
-            .await;
-        srv.send_frame(
-            frames::data(1, &payload[..])
-                .padded()
-                .eos(),
-        )
-        .await;
-        // remaining 2 * 16_384 = 32_768 on connection;
-        // stream is closed so no stream window update
-        srv.recv_frame(frames::window_update(0, 32_768))
-            .await;
-    };
+            // remaining 2 * 16_384 = 32_768 on connection;
+            // stream is closed so no stream window update
+            srv.recv_frame(frames::window_update(0, 32_768))
+                .await;
+        };
 
-    join(srv_fut, client_fut).await;
+        join(srv_fut, client_fut).await;
+    }
 }
 
 #[tokio::test]
@@ -1835,73 +1837,6 @@ async fn scheduled_reset_with_excess_buffered_data_is_cleaned_up() {
 }
 
 #[tokio::test]
-async fn window_updates_include_max_padded_length() {
-    support::trace_init!();
-
-    const PAD_LEN: usize = 255;
-    const PAYLOAD_LEN: usize = 16_384 - (PAD_LEN + 1);
-    let mut payload = Vec::with_capacity(PAYLOAD_LEN + PAD_LEN + 1);
-    payload.push(PAD_LEN as u8);
-    payload.extend_from_slice(&[b'z'; PAYLOAD_LEN][..]);
-    payload.extend_from_slice(&[b'0'; PAD_LEN][..]);
-
-    let (io, mut srv) = mock::new();
-
-    let client_fut = async move {
-        let (conn, mut client) = ClientBuilder::new()
-            .handshake(io)
-            .await
-            .unwrap();
-
-        let request = build_test_request();
-        let resp_fut = client.send_request(request).unwrap();
-
-        join(async move { conn.await.expect("client") }, async move {
-            let resp = resp_fut.await.expect("response");
-            assert_eq!(resp.status(), &StatusCode::OK);
-            let body = resp.body_as_ref().unwrap();
-            assert_eq!(body.len(), PAYLOAD_LEN * 4);
-            assert!(body.iter().all(|&b| b == b'z'));
-        })
-        .await;
-    };
-
-    let srv_fut = async move {
-        let settings = srv.assert_client_handshake().await;
-        assert_default_settings!(settings);
-        srv.recv_frame(
-            frames::headers(1)
-                .request("GET", "https", "http2.akamai.com", "/")
-                .eos(),
-        )
-        .await;
-        srv.send_frame(frames::headers(1).response(200))
-            .await;
-        srv.send_frame(frames::data(1, &payload[..]).padded())
-            .await;
-        srv.send_frame(frames::data(1, &payload[..]).padded())
-            .await;
-        // 2 * (16_128 + 255 + 1) = 32_768 >= 32_767
-        srv.recv_frame(frames::window_update(0, 32_768))
-            .await;
-        srv.recv_frame(frames::window_update(1, 32_768))
-            .await;
-        srv.send_frame(frames::data(1, &payload[..]).padded())
-            .await;
-        srv.send_frame(
-            frames::data(1, &payload[..])
-                .padded()
-                .eos(),
-        )
-        .await;
-        srv.recv_frame(frames::window_update(0, 32_768))
-            .await;
-    };
-
-    join(srv_fut, client_fut).await;
-}
-
-#[tokio::test]
 async fn send_enqueued_during_unlocked_flush_wakes_connection() {
     support::trace_init!();
     let (io, mut srv) = mock::new();
@@ -2007,4 +1942,600 @@ async fn send_enqueued_during_unlocked_flush_wakes_connection() {
     };
 
     join(srv, h2).await;
+}
+
+#[tokio::test]
+async fn client_initial_connection_window_size_sends_window_update() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+    let target: u32 = 1_048_576;
+    let delta = target - 65_535;
+    let per_stream = 40_960;
+
+    let srv_fut = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            srv.recv_frame(frames::window_update(0, delta)),
+        )
+        .await
+        .expect("client did not send initial WINDOW_UPDATE(0)");
+        for id in [1, 3] {
+            srv.recv_frame(
+                frames::headers(id)
+                    .request("GET", "https", "http2.akamai.com", "/")
+                    .eos(),
+            )
+            .await;
+        }
+        for id in [1, 3] {
+            srv.send_frame(frames::headers(id).response(200))
+                .await;
+            srv.send_frame(frames::data(id, vec![0u8; 16_384]))
+                .await;
+            srv.send_frame(frames::data(id, vec![0u8; 16_384]))
+                .await;
+            srv.send_frame(frames::data(id, vec![0u8; 8_192]).eos())
+                .await;
+        }
+    };
+
+    let client_fut = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .initial_connection_window_size(target)
+            .handshake(io)
+            .await
+            .unwrap();
+
+        let r1 = client
+            .send_request(build_test_request())
+            .unwrap();
+        let r3 = client
+            .send_request(build_test_request())
+            .unwrap();
+        let (res1, res3) = conn.drive(join(r1, r3)).await;
+        assert_eq!(res1.unwrap().body_as_ref().unwrap().len(), per_stream);
+        assert_eq!(res3.unwrap().body_as_ref().unwrap().len(), per_stream);
+        drop(client);
+        conn.await.unwrap();
+    };
+
+    join(srv_fut, client_fut).await;
+}
+
+#[tokio::test]
+async fn server_initial_connection_window_size_sends_window_update() {
+    support::trace_init!();
+    let (io, mut client) = mock::new();
+    let target: u32 = 1_048_576;
+    let delta = target - 65_535;
+    let per_stream = 40_960;
+
+    let client_fut = async move {
+        let settings = client.assert_server_handshake().await;
+        assert_default_settings!(settings);
+
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            client.recv_frame(frames::window_update(0, delta)),
+        )
+        .await
+        .expect("server did not send initial WINDOW_UPDATE(0)");
+        for id in [1, 3] {
+            client
+                .send_frame(frames::headers(id).request(
+                    "POST",
+                    "https",
+                    "example.com",
+                    "/",
+                ))
+                .await;
+            client
+                .send_frame(frames::data(id, vec![0u8; 16_384]))
+                .await;
+            client
+                .send_frame(frames::data(id, vec![0u8; 16_384]))
+                .await;
+            client
+                .send_frame(frames::data(id, vec![0u8; 8_192]).eos())
+                .await;
+        }
+        for id in [1, 3] {
+            // The server may send stream-level WINDOW_UPDATE frames while
+            // consuming the request bodies; they can arrive before the
+            // response headers.
+            loop {
+                match client.recv_frame_raw().await {
+                    two_plz::frame::Frame::WindowUpdate(_) => continue,
+                    frame => {
+                        assert_frame_eq(
+                            frame,
+                            frames::headers(id).response(200).eos(),
+                        );
+                        break;
+                    }
+                }
+            }
+        }
+    };
+
+    let srv_fut = async move {
+        let mut srv = ServerBuilder::new()
+            .initial_connection_window_size(target)
+            .handshake(io)
+            .await
+            .unwrap();
+
+        for _ in 0..2 {
+            let (req, mut stream) = srv.accept().await.unwrap().unwrap();
+            assert_eq!(req.body_as_ref().unwrap().len(), per_stream);
+            stream
+                .send_response(build_test_response())
+                .unwrap();
+        }
+        assert!(srv.accept().await.is_none());
+    };
+
+    join(client_fut, srv_fut).await;
+}
+
+#[tokio::test]
+async fn client_small_initial_connection_window_allows_default_flight() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+    let target: u32 = 1_024;
+    let body_len = 2_048;
+
+    let srv_fut = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+        srv.send_frame(frames::headers(1).response(200))
+            .await;
+        srv.send_frame(frames::data(1, vec![0u8; body_len]).eos())
+            .await;
+        srv.ping_pong([7; 8]).await;
+    };
+
+    let client_fut = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .initial_connection_window_size(target)
+            .handshake(io)
+            .await
+            .unwrap();
+
+        let resp_fut = client
+            .send_request(build_test_request())
+            .unwrap();
+        let resp = conn.drive(resp_fut).await.unwrap();
+        assert_eq!(resp.status(), &StatusCode::OK);
+        assert_eq!(resp.body_as_ref().unwrap().len(), body_len);
+        drop(client);
+        conn.await.unwrap();
+    };
+
+    join(srv_fut, client_fut).await;
+}
+
+#[tokio::test]
+async fn server_small_initial_connection_window_allows_default_flight() {
+    support::trace_init!();
+    let (io, mut client) = mock::new();
+    let target: u32 = 1_024;
+    let body_len = 2_048;
+
+    let client_fut = async move {
+        let settings = client.assert_server_handshake().await;
+        assert_default_settings!(settings);
+
+        client
+            .send_frame(frames::headers(1).request(
+                "POST",
+                "https",
+                "example.com",
+                "/",
+            ))
+            .await;
+        client
+            .send_frame(frames::data(1, vec![0u8; body_len]).eos())
+            .await;
+        client
+            .recv_frame(frames::headers(1).response(200).eos())
+            .await;
+        client.ping_pong([7; 8]).await;
+    };
+
+    let srv_fut = async move {
+        let mut srv = ServerBuilder::new()
+            .initial_connection_window_size(target)
+            .handshake(io)
+            .await
+            .unwrap();
+
+        let (req, mut stream) = srv.accept().await.unwrap().unwrap();
+        assert_eq!(req.body_as_ref().unwrap().len(), body_len);
+        stream
+            .send_response(build_test_response())
+            .unwrap();
+        assert!(srv.accept().await.is_none());
+    };
+
+    join(client_fut, srv_fut).await;
+}
+
+#[tokio::test]
+async fn server_apply_local_settings_shrink_updates_capacity_and_sends_window_update()
+ {
+    support::trace_init!();
+    let (io, mut client) = mock::new();
+    let conn_target: u32 = 1_048_576;
+    let target: u32 = 10_000;
+
+    let client_fut = async move {
+        client.write_preface().await;
+        client
+            .send_frame(frame::Settings::default())
+            .await;
+
+        let recv_settings = assert_settings!(client.recv_frame_raw().await);
+        let mut expected = frame::Settings::default();
+        expected.set_enable_push(false);
+        expected.set_initial_window_size(Some(target));
+        assert_frame_eq(recv_settings, expected);
+
+        let ack = assert_settings!(client.recv_frame_raw().await);
+        assert!(ack.is_ack());
+
+        client
+            .recv_frame(frames::window_update(0, conn_target - 65_535))
+            .await;
+
+        client
+            .send_frame(frames::headers(1).request(
+                "POST",
+                "https",
+                "example.com",
+                "/",
+            ))
+            .await;
+        client
+            .send_frame(frames::data(1, vec![0u8; 16_384]))
+            .await;
+        client
+            .send_frame(frames::data(1, vec![0u8; 13_616]))
+            .await;
+        client.ping_pong([1; 8]).await;
+
+        // ACK local SETTINGS shrinking initial_window_size from 65,535 to 10,000.
+        client.send_frame(frame::Settings::ack()).await;
+
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            client.recv_frame(frames::window_update(1, 30_000)),
+        )
+        .await
+        .expect("server did not send WINDOW_UPDATE(1, 30_000) on shrink");
+
+        // Send 6,000 bytes (> new capacity / 2 = 5,000, < old 32,767) to prove
+        // stream 1 capacity was lowered to 10,000.
+        client
+            .send_frame(frames::data(1, vec![0u8; 6_000]))
+            .await;
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            client.recv_frame(frames::window_update(1, 6_000)),
+        )
+        .await
+        .expect("server did not shrink stream capacity to 10,000");
+
+        client
+            .send_frame(frames::data(1, vec![0u8; 4_000]).eos())
+            .await;
+        client
+            .recv_frame(frames::headers(1).response(200).eos())
+            .await;
+    };
+
+    let srv_fut = async move {
+        let mut srv = ServerBuilder::new()
+            .initial_connection_window_size(conn_target)
+            .initial_window_size(target)
+            .handshake(io)
+            .await
+            .unwrap();
+
+        let (req, mut stream) = srv.accept().await.unwrap().unwrap();
+        assert_eq!(req.body_as_ref().unwrap().len(), 40_000);
+        stream
+            .send_response(build_test_response())
+            .unwrap();
+        assert!(srv.accept().await.is_none());
+    };
+
+    join(client_fut, srv_fut).await;
+}
+
+#[tokio::test]
+async fn server_apply_local_settings_grow_updates_capacity() {
+    support::trace_init!();
+    let (io, mut client) = mock::new();
+    let conn_target: u32 = 1_048_576;
+    let target: u32 = 163_840;
+
+    let client_fut = async move {
+        client.write_preface().await;
+        client
+            .send_frame(frame::Settings::default())
+            .await;
+
+        let recv_settings = assert_settings!(client.recv_frame_raw().await);
+        let mut expected = frame::Settings::default();
+        expected.set_enable_push(false);
+        expected.set_initial_window_size(Some(target));
+        assert_frame_eq(recv_settings, expected);
+
+        let ack = assert_settings!(client.recv_frame_raw().await);
+        assert!(ack.is_ack());
+
+        client
+            .recv_frame(frames::window_update(0, conn_target - 65_535))
+            .await;
+
+        // Open stream 1 before ACK so `apply_local_settings` grows it.
+        client
+            .send_frame(frames::headers(1).request(
+                "POST",
+                "https",
+                "example.com",
+                "/",
+            ))
+            .await;
+        client.ping_pong([1; 8]).await;
+
+        client.send_frame(frame::Settings::ack()).await;
+        client.ping_pong([2; 8]).await;
+
+        for _ in 0..4 {
+            client
+                .send_frame(frames::data(1, vec![0u8; 16_384]))
+                .await;
+        }
+        client
+            .send_frame(frames::data(1, vec![0u8; 10_000]))
+            .await;
+        // 75,536 bytes > old window (65,535), yet < new threshold (81,920).
+        client.ping_pong([3; 8]).await;
+
+        client
+            .send_frame(frames::data(1, vec![0u8; 6_384]))
+            .await;
+
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            client.recv_frame(frames::window_update(1, 81_920)),
+        )
+        .await
+        .expect("server did not update stream capacity to 163,840");
+
+        client
+            .send_frame(frames::data(1, vec![0u8; 16_384]))
+            .await;
+        client
+            .send_frame(frames::data(1, vec![0u8; 1_696]).eos())
+            .await;
+        client
+            .recv_frame(frames::headers(1).response(200).eos())
+            .await;
+    };
+
+    let srv_fut = async move {
+        let mut srv = ServerBuilder::new()
+            .initial_connection_window_size(conn_target)
+            .initial_window_size(target)
+            .handshake(io)
+            .await
+            .unwrap();
+
+        let (req, mut stream) = srv.accept().await.unwrap().unwrap();
+        assert_eq!(req.body_as_ref().unwrap().len(), 100_000);
+        stream
+            .send_response(build_test_response())
+            .unwrap();
+        assert!(srv.accept().await.is_none());
+    };
+
+    join(client_fut, srv_fut).await;
+}
+
+#[tokio::test]
+async fn server_apply_local_settings_shrink_skips_closed_and_updates_all_open()
+{
+    support::trace_init!();
+    let (io, mut client) = mock::new();
+    let conn_target: u32 = 1_048_576;
+    let target: u32 = 10_000;
+
+    let client_fut = async move {
+        client.write_preface().await;
+        client
+            .send_frame(frame::Settings::default())
+            .await;
+
+        let _settings = assert_settings!(client.recv_frame_raw().await);
+        let ack = assert_settings!(client.recv_frame_raw().await);
+        assert!(ack.is_ack());
+        client
+            .recv_frame(frames::window_update(0, conn_target - 65_535))
+            .await;
+
+        // Stream 1 ends stream immediately (HalfClosedRemote) after 20,000 bytes.
+        client
+            .send_frame(frames::headers(1).request(
+                "POST",
+                "https",
+                "example.com",
+                "/",
+            ))
+            .await;
+        client
+            .send_frame(frames::data(1, vec![0u8; 16_384]))
+            .await;
+        client
+            .send_frame(frames::data(1, vec![0u8; 3_616]).eos())
+            .await;
+
+        // Streams 3 and 5 stay open after 20,000 bytes each.
+        for id in [3, 5] {
+            client
+                .send_frame(frames::headers(id).request(
+                    "POST",
+                    "https",
+                    "example.com",
+                    "/",
+                ))
+                .await;
+            client
+                .send_frame(frames::data(id, vec![0u8; 16_384]))
+                .await;
+            client
+                .send_frame(frames::data(id, vec![0u8; 3_616]))
+                .await;
+        }
+        client.ping_pong([1; 8]).await;
+
+        // Shrink INITIAL_WINDOW_SIZE; check_connection_window_update is false.
+        client.send_frame(frame::Settings::ack()).await;
+
+        let mut updated = Vec::new();
+        for _ in 0..2 {
+            let frame = tokio::time::timeout(
+                Duration::from_millis(500),
+                client.recv_frame_raw(),
+            )
+            .await
+            .expect("expected stream WINDOW_UPDATE after shrink");
+            match frame {
+                two_plz::frame::Frame::WindowUpdate(wu) => {
+                    assert_eq!(wu.size_increment(), 20_000);
+                    updated.push(wu.stream_id());
+                }
+                other => panic!("expected WindowUpdate, got {other:?}"),
+            }
+        }
+        updated.sort();
+        assert_eq!(updated, vec![StreamId::from(3), StreamId::from(5)]);
+
+        // Confirm no WINDOW_UPDATE was sent for already-half-closed stream 1.
+        client.ping_pong([2; 8]).await;
+
+        for id in [3, 5] {
+            client
+                .send_frame(frames::data(id, b"").eos())
+                .await;
+        }
+        for id in [1, 3, 5] {
+            client
+                .recv_frame(frames::headers(id).response(200).eos())
+                .await;
+        }
+    };
+
+    let srv_fut = async move {
+        let mut srv = ServerBuilder::new()
+            .initial_connection_window_size(conn_target)
+            .initial_window_size(target)
+            .handshake(io)
+            .await
+            .unwrap();
+
+        let mut streams_done = Vec::new();
+        for _ in 0..3 {
+            let (req, stream) = srv.accept().await.unwrap().unwrap();
+            assert_eq!(req.body_as_ref().unwrap().len(), 20_000);
+            streams_done.push(stream);
+        }
+        for mut stream in streams_done {
+            stream
+                .send_response(build_test_response())
+                .unwrap();
+        }
+        assert!(srv.accept().await.is_none());
+    };
+
+    join(client_fut, srv_fut).await;
+}
+
+#[tokio::test]
+async fn padded_empty_data_frames_send_stream_window_update() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+
+    let mut padded_empty = Vec::with_capacity(256);
+    padded_empty.push(255u8);
+    padded_empty.resize(256, 0u8);
+
+    let srv_fut = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+        srv.send_frame(frames::headers(1).response(200))
+            .await;
+        srv.send_frame(frames::data(1, vec![0u8; 16_384]))
+            .await;
+        srv.send_frame(frames::data(1, vec![0u8; 16_376]))
+            .await;
+        // Total received reaches 32,760 + 256 = 33,016 >= 32,767 threshold.
+        srv.send_frame(frames::data(1, &padded_empty[..]).padded())
+            .await;
+
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            srv.recv_frame(frames::window_update(0, 33_016)),
+        )
+        .await
+        .expect("missing connection WINDOW_UPDATE after padded empty DATA");
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            srv.recv_frame(frames::window_update(1, 33_016)),
+        )
+        .await
+        .expect("missing stream WINDOW_UPDATE after padded empty DATA");
+
+        srv.send_frame(frames::data(1, vec![0u8; 16_384]))
+            .await;
+        srv.send_frame(frames::data(1, vec![0u8; 16_384]).eos())
+            .await;
+    };
+
+    let client_fut = async move {
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+
+        let resp_fut = client
+            .send_request(build_test_request())
+            .unwrap();
+        let resp = conn.drive(resp_fut).await.unwrap();
+        assert_eq!(resp.status(), &StatusCode::OK);
+        assert_eq!(resp.body_as_ref().unwrap().len(), 65_528);
+        drop(client);
+        conn.await.unwrap();
+    };
+
+    join(srv_fut, client_fut).await;
 }

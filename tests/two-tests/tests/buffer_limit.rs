@@ -41,3 +41,55 @@ async fn buffer_limit() {
     };
     join(srv_fut, client_fut).await;
 }
+
+#[tokio::test]
+async fn local_reset_releases_data_frame_budget() {
+    support::trace_init!();
+    let (mock, mut client) = mock::new();
+
+    let srv_fut = async move {
+        let mut s = ServerBuilder::new()
+            .max_recv_buffer_size(2)
+            .data_frame_budget(600)
+            .handshake(mock)
+            .await
+            .unwrap();
+
+        // None of these streams is accepted: each body is reset locally
+        // when it exceeds the receive buffer limit. The reset must release
+        // the DATA-frame budget charged for the buffered frames.
+        poll_fn(|cx| s.poll_closed(cx))
+            .await
+            .expect("server");
+    };
+
+    let client_fut = async move {
+        let settings = client.assert_server_handshake().await;
+        assert_default_settings!(settings);
+
+        // Each 1-byte DATA frame charges 255 units of the connection-wide
+        // budget (DEFAULT_DATA_FRAME_OVERHEAD_THRESHOLD - 1). If a reset
+        // leaks that charge, stream 5 exhausts the 600-unit budget and the
+        // server closes the connection with ENHANCE_YOUR_CALM.
+        for id in [1u32, 3, 5] {
+            client
+                .send_frame(
+                    frames::headers(id).request("POST", "https", "a.b", "/"),
+                )
+                .await;
+            client
+                .send_frame(frames::data(id, vec![0u8; 1]))
+                .await;
+            client
+                .send_frame(frames::data(id, vec![0u8; 2]))
+                .await;
+            client
+                .recv_frame(frames::reset(id).internal_error())
+                .await;
+        }
+
+        client.ping_pong([9; 8]).await;
+    };
+
+    join(srv_fut, client_fut).await;
+}

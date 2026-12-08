@@ -381,3 +381,77 @@ async fn send_response_trailers_no_body_closes_stream() {
 
     join(client_fut, srv_fut).await;
 }
+
+#[tokio::test]
+async fn recv_trailers_without_eos_resets_stream() {
+    support::trace_init!();
+    let (io, mut srv) = mock::new();
+
+    let client_fut = async move {
+        let (mut conn, mut client) =
+            ClientBuilder::new().handshake(io).await.unwrap();
+        let r1 = client.send_request(build_test_request()).unwrap();
+        let r3 = client.send_request(build_test_request()).unwrap();
+
+        let err1 = conn.drive(r1).await.unwrap_err();
+        assert!(err1.err().is_reset());
+        assert_eq!(err1.err().reason(), Some(Reason::PROTOCOL_ERROR));
+
+        let ok3 = conn.drive(r3).await.unwrap();
+        assert_eq!(ok3.status(), &StatusCode::NO_CONTENT);
+        conn.await.unwrap();
+    };
+
+    let srv_fut = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+        srv.recv_frame(
+            frames::headers(3)
+                .request("GET", "https", "http2.akamai.com", "/")
+                .eos(),
+        )
+        .await;
+        srv.send_frame(frames::headers(1).response(200)).await;
+        srv.send_frame(frames::headers(1).field("x-trailer", "bad")).await;
+        srv.recv_frame(frames::reset(1).protocol_error()).await;
+        srv.send_frame(frames::headers(3).response(204).eos()).await;
+    };
+
+    join(srv_fut, client_fut).await;
+}
+
+#[tokio::test]
+async fn server_recv_trailers_without_eos_resets_stream() {
+    support::trace_init!();
+    let (mock, mut client) = mock::new();
+
+    let srv_fut = async move {
+        let mut srv = ServerBuilder::new().handshake(mock).await.unwrap();
+        assert!(srv.accept().await.is_none());
+    };
+
+    let client_fut = async move {
+        let settings = client.assert_server_handshake().await;
+        assert_default_settings!(settings);
+        client
+            .send_frame(frames::headers(1).request(
+                "POST",
+                "https",
+                "example.com",
+                "/",
+            ))
+            .await;
+        client
+            .send_frame(frames::headers(1).field("x-trailer", "bad"))
+            .await;
+        client.recv_frame(frames::reset(1).protocol_error()).await;
+    };
+
+    join(client_fut, srv_fut).await;
+}

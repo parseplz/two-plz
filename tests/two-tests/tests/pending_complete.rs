@@ -469,3 +469,59 @@ async fn server_reset_pending_recv() {
 
     join(client, srv).await;
 }
+
+#[tokio::test]
+async fn server_local_reset_does_not_stall_accept() {
+    support::trace_init!();
+    let (mock, mut client) = mock::new();
+
+    let srv = async move {
+        let mut s = ServerBuilder::new()
+            .max_recv_buffer_size(8)
+            .handshake(mock)
+            .await
+            .unwrap();
+
+        // Stream 1's body exceeds the receive buffer limit and is reset
+        // locally. It must not block stream 3 from being accepted.
+        let (req, mut responder) = s.accept().await.unwrap().unwrap();
+        assert_eq!(req.method(), &Method::GET);
+        responder
+            .send_response(build_test_response())
+            .unwrap();
+
+        poll_fn(|cx| s.poll_closed(cx))
+            .await
+            .expect("server");
+    };
+
+    let client = async move {
+        let settings = client.assert_server_handshake().await;
+        assert_default_settings!(settings);
+
+        client
+            .send_frame(
+                frames::headers(1).request("POST", "https", "a.b", "/"),
+            )
+            .await;
+        client
+            .send_frame(frames::data(1, vec![0u8; 16]))
+            .await;
+        client
+            .recv_frame(frames::reset(1).internal_error())
+            .await;
+
+        client
+            .send_frame(
+                frames::headers(3)
+                    .request("GET", "https", "a.b", "/")
+                    .eos(),
+            )
+            .await;
+        client
+            .recv_frame(frames::headers(3).response(200).eos())
+            .await;
+    };
+
+    join(client, srv).await;
+}
