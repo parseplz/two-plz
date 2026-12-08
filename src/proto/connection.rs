@@ -601,10 +601,7 @@ where
         ours: Reason,
         initiator: Initiator,
     ) -> Result<(), ProtoError> {
-        if let Some(error) = self.local_error.take() {
-            return Err(error);
-        }
-
+        let local_error = self.local_error.take();
         let (debug_data, theirs) = self
             .error
             .take()
@@ -614,12 +611,14 @@ where
             });
 
         match (ours, theirs) {
-            (Reason::NO_ERROR, Reason::NO_ERROR) => Ok(()),
-            (ours, Reason::NO_ERROR) => {
-                Err(ProtoError::GoAway(Bytes::new(), ours, initiator))
+            (Reason::NO_ERROR, Reason::NO_ERROR) => {
+                local_error.map_or(Ok(()), Err)
             }
+            (ours, Reason::NO_ERROR) => Err(local_error.unwrap_or_else(|| {
+                ProtoError::GoAway(Bytes::new(), ours, initiator)
+            })),
             // If both sides reported an error, give their
-            // error back to th user. We assume our error
+            // error back to the user. We assume our error
             // was a consequence of their error, and less
             // important.
             (_, theirs) => Err(ProtoError::remote_go_away(debug_data, theirs)),

@@ -11,6 +11,12 @@ const REQUEST: &[u8] = &[
     0, 0, 0x10, 1, 5, 0, 0, 0, 1, 0x82, 0x87, 0x41, 0x8B, 0x9D, 0x29, 0xAC,
     0x4B, 0x8F, 0xA8, 0xE9, 0x19, 0x97, 0x21, 0xE9, 0x84,
 ];
+const INVALID_WINDOW_UPDATE: &[u8] = &[
+    0, 0, 4, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+const PROTOCOL_ERROR_GO_AWAY: &[u8] = &[
+    0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+];
 
 fn go_away(last_stream_id: u32, reason: u32) -> Vec<u8> {
     let mut frame = vec![0, 0, 15, 7, 0, 0, 0, 0, 0];
@@ -207,6 +213,40 @@ async fn received_go_away_survives_io_error_after_completing_stream() {
     let response = response.await.unwrap();
     assert_eq!(response.status(), &StatusCode::OK);
     assert!(response.body_as_ref().is_none());
+}
+
+#[tokio::test]
+async fn remote_go_away_wins_over_local_error() {
+    let io = mock_io::Builder::new()
+        .handshake()
+        .read(&go_away(0, REASON))
+        .read(INVALID_WINDOW_UPDATE)
+        .write(PROTOCOL_ERROR_GO_AWAY)
+        .build();
+    let (conn, _client) = ClientBuilder::new()
+        .handshake(io)
+        .await
+        .unwrap();
+
+    assert_remote_go_away(&conn.await.unwrap_err());
+}
+
+#[tokio::test]
+async fn local_error_preserved_after_no_error_remote_go_away() {
+    let io = mock_io::Builder::new()
+        .handshake()
+        .read(&go_away(0, 0))
+        .read(INVALID_WINDOW_UPDATE)
+        .write(PROTOCOL_ERROR_GO_AWAY)
+        .build();
+    let (conn, _client) = ClientBuilder::new()
+        .handshake(io)
+        .await
+        .unwrap();
+
+    let err = conn.await.unwrap_err();
+    assert!(err.is_library(), "expected library error, got {err:?}");
+    assert_eq!(err.reason(), Some(Reason::PROTOCOL_ERROR));
 }
 
 struct FailingClose<T> {
