@@ -673,51 +673,50 @@ impl Inner {
     where
         T: AsyncWrite + Unpin,
     {
-        if !self
+        if self.actions.recv.check_connection_window_update {
+            if let Some(size) = self.should_send_connection_window_update() {
+                if !dst.has_send_capacity() {
+                    return BufferStatus::CodecFull;
+                }
+                trace!("polling conn window update");
+                let frame = frame::WindowUpdate::new(StreamId::ZERO, size);
+                dst.buffer(frame.into())
+                    .expect("invalid WINDOW_UPDATE frame");
+                let _ = self
+                    .actions
+                    .recv
+                    .inc_connection_window(size);
+            }
+            self.actions
+                .recv
+                .check_connection_window_update = false;
+        }
+
+        while let Some(mut stream) = self
             .actions
             .recv
-            .check_connection_window_update
+            .pending_window_updates
+            .pop(&mut self.store)
         {
-            return BufferStatus::Complete;
-        }
-
-        if let Some(size) = self.should_send_connection_window_update() {
-            if !dst.has_send_capacity() {
-                return BufferStatus::CodecFull;
-            }
-            trace!("polling conn window update");
-            let frame = frame::WindowUpdate::new(StreamId::ZERO, size);
-            dst.buffer(frame.into())
-                .expect("invalid WINDOW_UPDATE frame");
-            let _ = self
-                .actions
-                .recv
-                .inc_connection_window(size);
-        }
-
-        if let Some((stream_id, size)) =
-            self.should_send_stream_window_update()
-        {
-            if !dst.has_send_capacity() {
-                return BufferStatus::CodecFull;
-            }
-            trace!("polling stream window update| {:?}", stream_id);
-            let frame = frame::WindowUpdate::new(stream_id, size);
-            dst.buffer(frame.into())
-                .expect("invalid WINDOW_UPDATE frame");
-            if let Some(mut stream) = self.store.find_mut(&stream_id) {
+            if stream.state.is_recv_streaming()
+                && let Some(size) = stream.recv_flow.should_send_window_update()
+            {
+                if !dst.has_send_capacity() {
+                    self.actions
+                        .recv
+                        .pending_window_updates
+                        .push_front(&mut stream);
+                    return BufferStatus::CodecFull;
+                }
+                let stream_id = stream.id;
+                trace!("polling stream window update| {:?}", stream_id);
+                let frame = frame::WindowUpdate::new(stream_id, size);
+                dst.buffer(frame.into())
+                    .expect("invalid WINDOW_UPDATE frame");
                 let _ = stream.recv_flow.inc_window(size);
-            } else {
-                error!("send window update not found| {:?}  ", stream_id);
             }
+            self.counts.transition_after(stream);
         }
-
-        self.actions
-            .recv
-            .check_connection_window_update = false;
-        self.actions
-            .recv
-            .check_stream_window_update = None;
 
         BufferStatus::Complete
     }
@@ -729,21 +728,6 @@ impl Inner {
             .recv
             .should_send_connection_window_update()
             .map(|s| s as WindowSize)
-    }
-
-    pub fn should_send_stream_window_update(
-        &mut self,
-    ) -> Option<(StreamId, WindowSize)> {
-        self.actions
-            .recv
-            .check_stream_window_update
-            .as_ref()
-            .and_then(|key| {
-                self.store[*key]
-                    .recv_flow
-                    .should_send_window_update()
-                    .map(|size| (self.store[*key].id, size as WindowSize))
-            })
     }
 
     pub(super) fn buffer_pending<T>(

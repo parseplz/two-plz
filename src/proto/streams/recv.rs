@@ -25,7 +25,10 @@ use crate::{
             counts::Counts,
             flow_control::FlowControl,
             store::{Key, Ptr, Queue},
-            stream::{NextAccept, NextComplete, NextResetExpire, Stream},
+            stream::{
+                NextAccept, NextComplete, NextResetExpire, NextWindowUpdate,
+                Stream,
+            },
         },
     },
     role::{PollMessage, Role},
@@ -108,8 +111,8 @@ pub struct Recv {
     /// Check whether connection window update needs to be sent
     pub check_connection_window_update: bool,
 
-    /// Stream to check for sending pending window update
-    pub check_stream_window_update: Option<Key>,
+    /// Streams that may need a WINDOW_UPDATE frame sent
+    pub(super) pending_window_updates: Queue<NextWindowUpdate>,
 
     /// Max recv buffer limit
     pub max_recv_buf_limit: usize,
@@ -157,7 +160,7 @@ impl Recv {
             _is_push_enabled: false,
             is_extended_connect_protocol_enabled: false,
             check_connection_window_update: needs_initial_update,
-            check_stream_window_update: None,
+            pending_window_updates: Queue::new(),
             max_recv_buf_limit: config.max_recv_buffer_size,
         }
     }
@@ -290,6 +293,11 @@ impl Recv {
         // message; flow-control accounting has already run, so there is no
         // event to buffer.
         if frame.payload().is_empty() && !is_eos {
+            if size > 0
+                && stream.recv_flow.should_send_window_update().is_some()
+            {
+                self.pending_window_updates.push(stream);
+            }
             return Ok(if std::mem::take(&mut stream.allow_empty_data) {
                 DataFrameAccounting::UseEmptyDataAllowance
             } else {
@@ -323,9 +331,9 @@ impl Recv {
             self.move_from_pending_complete(stream, counts);
         }
 
-        // if !is_eos, add stream key to check for window update
-        if !is_eos {
-            self.check_stream_window_update = Some(stream.key);
+        // if !is_eos, queue stream if window threshold is met
+        if !is_eos && stream.recv_flow.should_send_window_update().is_some() {
+            self.pending_window_updates.push(stream);
         }
         trace!("to check wu| {:?}", stream.id);
         Ok(DataFrameAccounting::Charge)
@@ -645,35 +653,42 @@ impl Recv {
             let old_sz = self.init_stream_window_sz;
             self.init_stream_window_sz = target;
 
-            match target.cmp(&old_sz) {
-                // We must decrease the (local) window on every open stream.
-                Ordering::Less => {
-                    let dec = old_sz - target;
-                    trace!("decrementing| {}", dec);
-
-                    store.try_for_each(|mut stream| {
-                        stream
-                            .recv_flow
-                            .dec_window(dec)
-                            .map_err(ProtoError::library_go_away)?;
-                        Ok::<_, ProtoError>(())
-                    })?;
+            let adjust = match target.cmp(&old_sz) {
+                Ordering::Less => Some((old_sz - target, false)),
+                Ordering::Greater => Some((target - old_sz, true)),
+                Ordering::Equal => None,
+            };
+            if let Some((delta, grow)) = adjust {
+                if grow {
+                    trace!("incrementing| {}", delta);
+                } else {
+                    trace!("decrementing| {}", delta);
                 }
-                // We must increase the (local) window on every open stream.
-                Ordering::Greater => {
-                    let inc = target - old_sz;
-                    trace!("incrementing| {}", inc);
-                    store.try_for_each(|mut stream| {
-                        // XXX: Shouldn't the peer have already noticed our
-                        // overflow and sent us a GOAWAY?
-                        stream
-                            .recv_flow
-                            .inc_window(inc)
-                            .map_err(ProtoError::library_go_away)?;
-                        Ok::<_, ProtoError>(())
-                    })?;
-                }
-                Ordering::Equal => (),
+                store
+                    .try_for_each(|mut stream| {
+                        if stream.state.is_closed()
+                            || stream.state.is_recv_end_stream()
+                        {
+                            return Ok(());
+                        }
+                        if grow {
+                            stream.recv_flow.inc_window(delta)?;
+                            stream.recv_flow.inc_capacity(delta)?;
+                        } else {
+                            stream.recv_flow.dec_window(delta)?;
+                            stream.recv_flow.dec_capacity(delta)?;
+                        }
+                        if stream.state.is_recv_streaming()
+                            && stream
+                                .recv_flow
+                                .should_send_window_update()
+                                .is_some()
+                        {
+                            self.pending_window_updates.push(&mut stream);
+                        }
+                        Ok::<_, Reason>(())
+                    })
+                    .map_err(ProtoError::library_go_away)?;
             }
         }
         Ok(())
@@ -890,6 +905,7 @@ impl Recv {
     ) {
         self.clear_all_reset_streams(store, counts);
         self.clear_all_pending_complete(store, counts);
+        self.clear_all_pending_window_updates(store, counts);
         if clear_pending_accept {
             self.clear_all_pending_accept(store, counts);
         }
@@ -922,6 +938,16 @@ impl Recv {
         counts: &mut Counts,
     ) {
         while let Some(stream) = self.pending_complete.pop(store) {
+            counts.transition_after(stream);
+        }
+    }
+
+    fn clear_all_pending_window_updates(
+        &mut self,
+        store: &mut Store,
+        counts: &mut Counts,
+    ) {
+        while let Some(stream) = self.pending_window_updates.pop(store) {
             counts.transition_after(stream);
         }
     }

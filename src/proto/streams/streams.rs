@@ -532,9 +532,10 @@ mod tests {
         DEFAULT_REMOTE_RESET_COUNT_MAX, DEFAULT_RESET_STREAM_MAX,
         DEFAULT_RESET_STREAM_SECS,
     };
+    use crate::frame::headers::Pseudo;
     use bytes::BytesMut;
     use futures::StreamExt;
-    use header_plz::{Method, uri::Uri};
+    use header_plz::{HeaderMap, Method, StatusCode, uri::Uri};
     use std::{future::poll_fn, time::Duration};
 
     fn test_config() -> ConnectionConfig {
@@ -686,5 +687,190 @@ mod tests {
         }
 
         assert!(server_codec.next().await.is_none());
+    }
+
+    fn test_get_request() -> Request {
+        let uri = Uri::builder()
+            .scheme("https")
+            .authority("example.com")
+            .path("/")
+            .build()
+            .unwrap();
+        Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .build()
+    }
+
+    #[tokio::test]
+    async fn recv_multiple_streams_window_update_does_not_overwrite() {
+        let (client_io, server_io) = tokio::io::duplex(65_536);
+        let mut client_codec = Codec::new(client_io);
+        let mut server_codec: Codec<_, Bytes> = Codec::new(server_io);
+
+        let mut streams = Streams::new(Role::Client, test_config());
+        let s1 = streams
+            .send_request(test_get_request(), false)
+            .unwrap();
+        let s3 = streams
+            .send_request(test_get_request(), false)
+            .unwrap();
+
+        poll_fn(|cx| streams.poll_complete(cx, &mut client_codec))
+            .await
+            .unwrap();
+
+        for id in [s1.stream_id(), s3.stream_id()] {
+            let hdrs = frame::Headers::new(
+                id,
+                Pseudo::response(StatusCode::OK),
+                HeaderMap::new(),
+            );
+            let _ = streams.recv_header(hdrs).unwrap();
+        }
+
+        // Cross 32,767 threshold on stream 1, then send a tiny chunk on
+        // stream 3 before polling window updates.
+        streams
+            .recv_data(frame::Data::new(
+                s1.stream_id(),
+                Bytes::from(vec![0u8; 40_000]),
+            ))
+            .unwrap();
+        streams
+            .recv_data(frame::Data::new(
+                s3.stream_id(),
+                Bytes::from(vec![0u8; 100]),
+            ))
+            .unwrap();
+
+        poll_fn(|cx| streams.poll_window_update(cx, &mut client_codec))
+            .await
+            .unwrap();
+        poll_fn(|cx| client_codec.flush(cx))
+            .await
+            .unwrap();
+
+        drop((s1, s3));
+        streams.recv_eof(true).unwrap();
+        drop(streams);
+        drop(client_codec);
+
+        let mut updates = Vec::new();
+        while let Some(frame) = server_codec.next().await {
+            if let Frame::WindowUpdate(wu) = frame.unwrap() {
+                updates.push((wu.stream_id(), wu.size_increment()));
+            }
+        }
+        assert!(updates.contains(&(StreamId::ZERO, 40_100)));
+        assert!(updates.contains(&(StreamId::from(1), 40_000)));
+    }
+
+    #[tokio::test]
+    async fn recv_two_streams_both_crossing_threshold_sends_both_updates() {
+        let (client_io, server_io) = tokio::io::duplex(65_536);
+        let mut client_codec = Codec::new(client_io);
+        let mut server_codec: Codec<_, Bytes> = Codec::new(server_io);
+
+        let mut config = test_config();
+        config.initial_connection_window_size = Some(1_048_576);
+        let mut streams = Streams::new(Role::Client, config);
+        let s1 = streams
+            .send_request(test_get_request(), false)
+            .unwrap();
+        let s3 = streams
+            .send_request(test_get_request(), false)
+            .unwrap();
+
+        poll_fn(|cx| streams.poll_complete(cx, &mut client_codec))
+            .await
+            .unwrap();
+        poll_fn(|cx| streams.poll_window_update(cx, &mut client_codec))
+            .await
+            .unwrap();
+        poll_fn(|cx| client_codec.flush(cx))
+            .await
+            .unwrap();
+
+        for id in [s1.stream_id(), s3.stream_id()] {
+            let hdrs = frame::Headers::new(
+                id,
+                Pseudo::response(StatusCode::OK),
+                HeaderMap::new(),
+            );
+            let _ = streams.recv_header(hdrs).unwrap();
+            streams
+                .recv_data(frame::Data::new(
+                    id,
+                    Bytes::from(vec![0u8; 40_000]),
+                ))
+                .unwrap();
+        }
+
+        poll_fn(|cx| streams.poll_window_update(cx, &mut client_codec))
+            .await
+            .unwrap();
+        poll_fn(|cx| client_codec.flush(cx))
+            .await
+            .unwrap();
+
+        drop((s1, s3));
+        streams.recv_eof(true).unwrap();
+        drop(streams);
+        drop(client_codec);
+
+        let mut updates = Vec::new();
+        while let Some(frame) = server_codec.next().await {
+            if let Frame::WindowUpdate(wu) = frame.unwrap() {
+                updates.push((wu.stream_id(), wu.size_increment()));
+            }
+        }
+        assert!(updates.contains(&(StreamId::from(1), 40_000)));
+        assert!(updates.contains(&(StreamId::from(3), 40_000)));
+    }
+
+    #[tokio::test]
+    async fn removed_stream_pending_window_update_does_not_panic() {
+        let (client_io, _server_io) = tokio::io::duplex(65_536);
+        let mut client_codec = Codec::new(client_io);
+
+        let mut config = test_config();
+        config.local_reset_stream_max = Some(0);
+        let mut streams = Streams::new(Role::Client, config);
+        let s1 = streams
+            .send_request(test_get_request(), false)
+            .unwrap();
+        let id1 = s1.stream_id();
+
+        poll_fn(|cx| streams.poll_complete(cx, &mut client_codec))
+            .await
+            .unwrap();
+
+        let hdrs = frame::Headers::new(
+            id1,
+            Pseudo::response(StatusCode::OK),
+            HeaderMap::new(),
+        );
+        let _ = streams.recv_header(hdrs).unwrap();
+        streams
+            .recv_data(frame::Data::new(id1, Bytes::from(vec![0u8; 40_000])))
+            .unwrap();
+
+        // Peer RST_STREAM + dropping handle removes stream 1 from the store
+        // slab before poll_window_update runs.
+        streams
+            .recv_reset(frame::Reset::new(id1, Reason::CANCEL))
+            .unwrap();
+        drop(s1);
+        assert_eq!(streams.num_active_streams(), 0);
+
+        poll_fn(|cx| streams.poll_window_update(cx, &mut client_codec))
+            .await
+            .unwrap();
+        poll_fn(|cx| client_codec.flush(cx))
+            .await
+            .unwrap();
+
+        streams.recv_eof(true).unwrap();
     }
 }

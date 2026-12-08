@@ -18,6 +18,9 @@ pub(super) struct NextAccept;
 #[derive(Debug)]
 pub(super) struct NextComplete;
 
+#[derive(Debug)]
+pub(super) struct NextWindowUpdate;
+
 // send
 #[derive(Debug)]
 pub(super) struct NextSend;
@@ -85,6 +88,10 @@ pub(crate) struct Stream {
     pub next_pending_complete: Option<Key>,
     pub is_pending_complete: bool,
 
+    // Next WindowUpdate
+    pub next_window_update: Option<Key>,
+    pub is_pending_window_update: bool,
+
     // ===== Reset =====
     /// The time when this stream may have been locally reset.
     pub reset_at: Option<Instant>,
@@ -138,6 +145,9 @@ impl Stream {
             // next complete
             next_pending_complete: None,
             is_pending_complete: false,
+            // next window update
+            next_window_update: None,
+            is_pending_window_update: false,
             // === reset ===
             reset_at: None,
             next_reset_expire: None,
@@ -188,7 +198,9 @@ impl Stream {
             // send queues
             !self.is_pending_send && !self.is_pending_send_capacity && !self.is_pending_open &&
             // recv queues
-            !self.is_pending_accept && !self.is_pending_complete
+            !self.is_pending_accept
+                && !self.is_pending_complete
+                && !self.is_pending_window_update
             && self.reset_at.is_none()
     }
 
@@ -297,6 +309,28 @@ impl Next for NextComplete {
 
     fn set_queued(stream: &mut Stream, val: bool) {
         stream.is_pending_complete = val
+    }
+}
+
+impl Next for NextWindowUpdate {
+    fn next(stream: &Stream) -> Option<Key> {
+        stream.next_window_update
+    }
+
+    fn set_next(stream: &mut Stream, key: Option<Key>) {
+        stream.next_window_update = key;
+    }
+
+    fn take_next(stream: &mut Stream) -> Option<Key> {
+        stream.next_window_update.take()
+    }
+
+    fn is_queued(stream: &Stream) -> bool {
+        stream.is_pending_window_update
+    }
+
+    fn set_queued(stream: &mut Stream, val: bool) {
+        stream.is_pending_window_update = val;
     }
 }
 
