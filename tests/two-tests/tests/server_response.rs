@@ -1639,3 +1639,60 @@ async fn reject_initial_settings_ack_in_server_handshake() {
 
     join(client, srv).await;
 }
+
+#[tokio::test]
+async fn send_response_stalled_on_window_survives_drop() {
+    support::trace_init!();
+    let (mock, mut client) = mock::new();
+    let (stalled_tx, stalled_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let client = async move {
+        let settings = client
+            .assert_server_handshake_with_settings(
+                frames::settings().initial_window_size(5),
+            )
+            .await;
+        assert_default_settings!(settings);
+        client
+            .send_frame(
+                frames::headers(1)
+                    .request("GET", "https", "example.com", "/")
+                    .eos(),
+            )
+            .await;
+        client.recv_frame(frames::headers(1).response(200)).await;
+        client.recv_frame(frames::data(1, "hello")).await;
+        stalled_tx.send(()).unwrap();
+
+        // Dropping SendResponse while stalled must not emit RST_STREAM.
+        client.ping_pong([1; 8]).await;
+        client.send_frame(frames::window_update(1, 5)).await;
+        client.recv_frame(frames::data(1, "world").eos()).await;
+    };
+
+    let srv = async move {
+        let mut s = ServerBuilder::new().handshake(mock).await.unwrap();
+        let (_req, mut resp) = s.accept().await.unwrap().unwrap();
+        let rsp = Response::builder()
+            .status(200)
+            .body(BytesMut::from(&b"helloworld"[..]))
+            .build()
+            .unwrap();
+        resp.send_response(rsp).unwrap();
+
+        match select(
+            Box::pin(stalled_rx),
+            Box::pin(poll_fn(|cx| s.poll_closed(cx))),
+        )
+        .await
+        {
+            Either::Left((res, _)) => res.unwrap(),
+            Either::Right((res, _)) => panic!("unexpected close: {res:?}"),
+        }
+        drop(resp);
+
+        assert!(s.accept().await.is_none());
+    };
+
+    join(client, srv).await;
+}

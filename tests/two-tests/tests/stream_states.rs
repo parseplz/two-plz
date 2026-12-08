@@ -1860,3 +1860,71 @@ async fn dropping_buffered_data_frames_releases_budget() {
 
     join(mock, h2).await;
 }
+
+#[tokio::test]
+async fn client_cancel_while_pending_send_resets_stream() {
+    support::trace_init!();
+    let (client_io, mut srv_io) = tokio::io::duplex(64);
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let (paused_tx, paused_rx) = oneshot::channel();
+
+    let srv_fut = async move {
+        use support::prelude::futures::SinkExt;
+        use tokio::io::AsyncReadExt;
+
+        let mut preface = [0u8; 24];
+        srv_io.read_exact(&mut preface).await.unwrap();
+        assert_eq!(&preface, MAGIC_PREFACE);
+
+        let mut srv = Codec::new(srv_io);
+        assert_settings!(srv.next().await.unwrap().unwrap());
+        srv.send(frame::Settings::default().into()).await.unwrap();
+        srv.send(frame::Settings::ack().into()).await.unwrap();
+        let ack = assert_settings!(srv.next().await.unwrap().unwrap());
+        assert!(ack.is_ack());
+        ready_tx.send(()).unwrap();
+
+        paused_rx.await.unwrap();
+
+        let headers = assert_headers!(srv.next().await.unwrap().unwrap());
+        assert_eq!(headers.stream_id(), 1);
+        assert!(!headers.is_end_stream());
+
+        let data = assert_data!(srv.next().await.unwrap().unwrap());
+        assert_eq!(data.stream_id(), 1);
+        assert_eq!(data.payload().len(), 16_384);
+        assert!(!data.is_end_stream());
+
+        match srv.next().await.unwrap().unwrap() {
+            frame::Frame::Reset(rst) => {
+                assert_eq!(rst.stream_id(), 1);
+                assert_eq!(rst.reason(), Reason::CANCEL);
+            }
+            other => panic!("expected RST_STREAM(CANCEL), got {other:?}"),
+        }
+        let goaway = assert_go_away!(srv.next().await.unwrap().unwrap());
+        assert_eq!(goaway.reason(), Reason::NO_ERROR);
+    };
+
+    let client_fut = async move {
+        let (mut conn, mut client) =
+            ClientBuilder::new().handshake(client_io).await.unwrap();
+        match select(Box::pin(ready_rx), Box::pin(&mut conn)).await {
+            Either::Left((res, _)) => res.unwrap(),
+            Either::Right((res, _)) => panic!("unexpected close: {res:?}"),
+        }
+
+        let mut req = build_test_request_post("example.com");
+        req.set_body(BytesMut::zeroed(16_384 * 2));
+        let resp = client.send_request(req).unwrap();
+
+        poll_once(&mut conn).await.unwrap();
+        drop(resp);
+        paused_tx.send(()).unwrap();
+
+        drop(client);
+        conn.await.unwrap();
+    };
+
+    join(srv_fut, client_fut).await;
+}

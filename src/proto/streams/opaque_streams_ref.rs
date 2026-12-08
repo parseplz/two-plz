@@ -144,7 +144,13 @@ impl Drop for OpaqueStreamRef {
 }
 
 fn maybe_cancel(stream: &mut Ptr, actions: &mut Actions, counts: &mut Counts) {
-    if stream.is_canceled_interest() && !stream.is_pending_send {
+    // On the server, `send_response` hands ownership of the full response
+    // to the send queue while leaving `state` in streaming until the final
+    // frame is popped. Dropping `SendResponse` afterwards must not abort it
+    // even if flow control or backpressure removed it from `pending_send`.
+    let server_sending_response =
+        counts.role().is_server() && stream.state.is_send_streaming();
+    if stream.is_canceled_interest() && !server_sending_response {
         // Server is allowed to early respond without fully consuming the
         // client input stream But per the RFC, must send a
         // RST_STREAM(NO_ERROR) in such cases.
