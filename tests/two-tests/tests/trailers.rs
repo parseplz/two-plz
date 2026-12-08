@@ -297,7 +297,9 @@ async fn send_trailers_no_body_closes_stream() {
             trailers.insert("x-trailer", val);
             req.set_trailers(trailers);
 
-            let resp_fut = client.send_request(req).expect("send request");
+            let resp_fut = client
+                .send_request(req)
+                .expect("send request");
             let resp = tokio::time::timeout(
                 Duration::from_secs(1),
                 conn.drive(resp_fut),
@@ -309,7 +311,8 @@ async fn send_trailers_no_body_closes_stream() {
         }
 
         drop(client);
-        conn.await.expect("connection closed cleanly");
+        conn.await
+            .expect("connection closed cleanly");
     };
 
     join(srv_fut, client_fut).await;
@@ -388,10 +391,16 @@ async fn recv_trailers_without_eos_resets_stream() {
     let (io, mut srv) = mock::new();
 
     let client_fut = async move {
-        let (mut conn, mut client) =
-            ClientBuilder::new().handshake(io).await.unwrap();
-        let r1 = client.send_request(build_test_request()).unwrap();
-        let r3 = client.send_request(build_test_request()).unwrap();
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(io)
+            .await
+            .unwrap();
+        let r1 = client
+            .send_request(build_test_request())
+            .unwrap();
+        let r3 = client
+            .send_request(build_test_request())
+            .unwrap();
 
         let err1 = conn.drive(r1).await.unwrap_err();
         assert!(err1.err().is_reset());
@@ -417,10 +426,14 @@ async fn recv_trailers_without_eos_resets_stream() {
                 .eos(),
         )
         .await;
-        srv.send_frame(frames::headers(1).response(200)).await;
-        srv.send_frame(frames::headers(1).field("x-trailer", "bad")).await;
-        srv.recv_frame(frames::reset(1).protocol_error()).await;
-        srv.send_frame(frames::headers(3).response(204).eos()).await;
+        srv.send_frame(frames::headers(1).response(200))
+            .await;
+        srv.send_frame(frames::headers(1).field("x-trailer", "bad"))
+            .await;
+        srv.recv_frame(frames::reset(1).protocol_error())
+            .await;
+        srv.send_frame(frames::headers(3).response(204).eos())
+            .await;
     };
 
     join(srv_fut, client_fut).await;
@@ -432,7 +445,10 @@ async fn server_recv_trailers_without_eos_resets_stream() {
     let (mock, mut client) = mock::new();
 
     let srv_fut = async move {
-        let mut srv = ServerBuilder::new().handshake(mock).await.unwrap();
+        let mut srv = ServerBuilder::new()
+            .handshake(mock)
+            .await
+            .unwrap();
         assert!(srv.accept().await.is_none());
     };
 
@@ -450,7 +466,9 @@ async fn server_recv_trailers_without_eos_resets_stream() {
         client
             .send_frame(frames::headers(1).field("x-trailer", "bad"))
             .await;
-        client.recv_frame(frames::reset(1).protocol_error()).await;
+        client
+            .recv_frame(frames::reset(1).protocol_error())
+            .await;
     };
 
     join(client_fut, srv_fut).await;

@@ -1873,13 +1873,20 @@ async fn client_cancel_while_pending_send_resets_stream() {
         use tokio::io::AsyncReadExt;
 
         let mut preface = [0u8; 24];
-        srv_io.read_exact(&mut preface).await.unwrap();
+        srv_io
+            .read_exact(&mut preface)
+            .await
+            .unwrap();
         assert_eq!(&preface, MAGIC_PREFACE);
 
         let mut srv = Codec::new(srv_io);
         assert_settings!(srv.next().await.unwrap().unwrap());
-        srv.send(frame::Settings::default().into()).await.unwrap();
-        srv.send(frame::Settings::ack().into()).await.unwrap();
+        srv.send(frame::Settings::default().into())
+            .await
+            .unwrap();
+        srv.send(frame::Settings::ack().into())
+            .await
+            .unwrap();
         let ack = assert_settings!(srv.next().await.unwrap().unwrap());
         assert!(ack.is_ack());
         ready_tx.send(()).unwrap();
@@ -1907,8 +1914,10 @@ async fn client_cancel_while_pending_send_resets_stream() {
     };
 
     let client_fut = async move {
-        let (mut conn, mut client) =
-            ClientBuilder::new().handshake(client_io).await.unwrap();
+        let (mut conn, mut client) = ClientBuilder::new()
+            .handshake(client_io)
+            .await
+            .unwrap();
         match select(Box::pin(ready_rx), Box::pin(&mut conn)).await {
             Either::Left((res, _)) => res.unwrap(),
             Either::Right((res, _)) => panic!("unexpected close: {res:?}"),

@@ -1066,9 +1066,9 @@ impl HeaderBlock {
 #[cfg(test)]
 mod test {
     use super::*;
-    use bytes::Bytes;
     use crate::frame;
     use crate::hpack::{Encoder, huffman};
+    use bytes::Bytes;
 
     #[test]
     fn decoded_size_includes_all_fragments() {
@@ -1381,7 +1381,9 @@ mod test {
         )]);
         let hdrs = Headers::new(StreamId::ZERO, Pseudo::default(), fields);
         let mut encoder = Encoder::default();
-        let encoded = hdrs.header_block.into_encoding(&mut encoder);
+        let encoded = hdrs
+            .header_block
+            .into_encoding(&mut encoder);
 
         let mut decoder = hpack::Decoder::new(4096);
         let mut decoded = Vec::new();

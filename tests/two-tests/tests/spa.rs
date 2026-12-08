@@ -796,7 +796,8 @@ async fn spa_ignores_mismatched_ping_ack(#[case] mode: Mode) {
             .await;
         }
         for i in (1..2 * n).step_by(2) {
-            srv.recv_frame(frames::data(i, "hell")).await;
+            srv.recv_frame(frames::data(i, "hell"))
+                .await;
         }
 
         let Frame::Ping(ping) = srv.recv_frame_raw().await else {
@@ -807,7 +808,8 @@ async fn spa_ignores_mismatched_ping_ack(#[case] mode: Mode) {
         let mut wrong = payload;
         wrong[0] = wrong[0].wrapping_add(1);
 
-        srv.send_frame(frames::ping(wrong).pong()).await;
+        srv.send_frame(frames::ping(wrong).pong())
+            .await;
         srv.ping_pong([7; 8]).await;
         assert!(
             tokio::time::timeout(Duration::from_millis(30), srv.next())
@@ -815,9 +817,11 @@ async fn spa_ignores_mismatched_ping_ack(#[case] mode: Mode) {
                 .is_err()
         );
 
-        srv.send_frame(frames::ping(payload).pong()).await;
+        srv.send_frame(frames::ping(payload).pong())
+            .await;
         for i in (1..2 * n).step_by(2) {
-            srv.recv_frame(frames::data(i, "o").eos()).await;
+            srv.recv_frame(frames::data(i, "o").eos())
+                .await;
         }
         for i in (1..2 * n).step_by(2) {
             srv.send_frame(frames::headers(i).response(200).eos())

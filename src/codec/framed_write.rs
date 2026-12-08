@@ -190,7 +190,9 @@ impl<T, B> FramedWrite<T, B> {
     pub fn inc_write_buffer(&mut self, size: usize) {
         trace!("write buffer inc| {size}");
         let min_cap = self.encoder.min_buffer_capacity;
-        self.encoder.buf_mut().reserve(size + min_cap);
+        self.encoder
+            .buf_mut()
+            .reserve(size + min_cap);
     }
 }
 

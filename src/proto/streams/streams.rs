@@ -527,12 +527,12 @@ pub fn queue_body_trailer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame::headers::Pseudo;
     use crate::proto::{
         DEFAULT_DATA_FRAME_BUDGET, DEFAULT_LOCAL_RESET_COUNT_MAX,
         DEFAULT_REMOTE_RESET_COUNT_MAX, DEFAULT_RESET_STREAM_MAX,
         DEFAULT_RESET_STREAM_SECS,
     };
-    use crate::frame::headers::Pseudo;
     use bytes::BytesMut;
     use futures::StreamExt;
     use header_plz::{HeaderMap, Method, StatusCode, uri::Uri};

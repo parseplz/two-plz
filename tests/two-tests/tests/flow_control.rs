@@ -1996,8 +1996,20 @@ async fn client_initial_connection_window_size_sends_window_update() {
             .send_request(build_test_request())
             .unwrap();
         let (res1, res3) = conn.drive(join(r1, r3)).await;
-        assert_eq!(res1.unwrap().body_as_ref().unwrap().len(), per_stream);
-        assert_eq!(res3.unwrap().body_as_ref().unwrap().len(), per_stream);
+        assert_eq!(
+            res1.unwrap()
+                .body_as_ref()
+                .unwrap()
+                .len(),
+            per_stream
+        );
+        assert_eq!(
+            res3.unwrap()
+                .body_as_ref()
+                .unwrap()
+                .len(),
+            per_stream
+        );
         drop(client);
         conn.await.unwrap();
     };
@@ -2215,7 +2227,9 @@ async fn server_apply_local_settings_shrink_updates_capacity_and_sends_window_up
         client.ping_pong([1; 8]).await;
 
         // ACK local SETTINGS shrinking initial_window_size from 65,535 to 10,000.
-        client.send_frame(frame::Settings::ack()).await;
+        client
+            .send_frame(frame::Settings::ack())
+            .await;
 
         tokio::time::timeout(
             Duration::from_millis(500),
@@ -2300,7 +2314,9 @@ async fn server_apply_local_settings_grow_updates_capacity() {
             .await;
         client.ping_pong([1; 8]).await;
 
-        client.send_frame(frame::Settings::ack()).await;
+        client
+            .send_frame(frame::Settings::ack())
+            .await;
         client.ping_pong([2; 8]).await;
 
         for _ in 0..4 {
@@ -2412,7 +2428,9 @@ async fn server_apply_local_settings_shrink_skips_closed_and_updates_all_open()
         client.ping_pong([1; 8]).await;
 
         // Shrink INITIAL_WINDOW_SIZE; check_connection_window_update is false.
-        client.send_frame(frame::Settings::ack()).await;
+        client
+            .send_frame(frame::Settings::ack())
+            .await;
 
         let mut updated = Vec::new();
         for _ in 0..2 {

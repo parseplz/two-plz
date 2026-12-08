@@ -150,10 +150,7 @@ mod tests {
             handler.handle(Ping::pong(payload)),
             PingAction::Matched(payload),
         );
-        assert_eq!(
-            handler.handle(Ping::pong(payload)),
-            PingAction::Unknown,
-        );
+        assert_eq!(handler.handle(Ping::pong(payload)), PingAction::Unknown,);
     }
 
     #[test]

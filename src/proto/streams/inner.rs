@@ -673,7 +673,11 @@ impl Inner {
     where
         T: AsyncWrite + Unpin,
     {
-        if self.actions.recv.check_connection_window_update {
+        if self
+            .actions
+            .recv
+            .check_connection_window_update
+        {
             if let Some(size) = self.should_send_connection_window_update() {
                 if !dst.has_send_capacity() {
                     return BufferStatus::CodecFull;
@@ -699,7 +703,9 @@ impl Inner {
             .pop(&mut self.store)
         {
             if stream.state.is_recv_streaming()
-                && let Some(size) = stream.recv_flow.should_send_window_update()
+                && let Some(size) = stream
+                    .recv_flow
+                    .should_send_window_update()
             {
                 if !dst.has_send_capacity() {
                     self.actions

@@ -1554,7 +1554,10 @@ async fn reject_malformed_path() {
     };
 
     let srv = async move {
-        let mut s = ServerBuilder::new().handshake(mock).await.unwrap();
+        let mut s = ServerBuilder::new()
+            .handshake(mock)
+            .await
+            .unwrap();
         assert!(s.accept().await.is_none());
     };
 
@@ -1568,7 +1571,9 @@ async fn server_enforces_max_header_list_size_before_settings_ack() {
 
     let client = async move {
         client.write_preface().await;
-        client.send_frame(frames::settings()).await;
+        client
+            .send_frame(frames::settings())
+            .await;
         client
             .recv_frame(
                 frames::settings()
@@ -1576,7 +1581,9 @@ async fn server_enforces_max_header_list_size_before_settings_ack() {
                     .disable_push(),
             )
             .await;
-        client.recv_frame(frames::settings_ack()).await;
+        client
+            .recv_frame(frames::settings_ack())
+            .await;
 
         // Send abusive headers before sending SETTINGS ACK to the server.
         client
@@ -1604,7 +1611,11 @@ async fn server_enforces_max_header_list_size_before_settings_ack() {
             .await
             .unwrap();
 
-        let err = s.next().await.unwrap().expect_err("server");
+        let err = s
+            .next()
+            .await
+            .unwrap()
+            .expect_err("server");
         assert!(err.is_go_away());
         assert!(err.is_library());
         assert_eq!(err.reason(), Some(Reason::ENHANCE_YOUR_CALM));
@@ -1620,7 +1631,9 @@ async fn reject_initial_settings_ack_in_server_handshake() {
 
     let client = async move {
         client.write_preface().await;
-        client.send_frame(frames::settings_ack()).await;
+        client
+            .send_frame(frames::settings_ack())
+            .await;
         client
             .recv_frame(frames::settings().disable_push())
             .await;
@@ -1628,7 +1641,10 @@ async fn reject_initial_settings_ack_in_server_handshake() {
     };
 
     let srv = async move {
-        let Err(err) = ServerBuilder::new().handshake(mock).await else {
+        let Err(err) = ServerBuilder::new()
+            .handshake(mock)
+            .await
+        else {
             panic!("initial SETTINGS ACK must fail server handshake");
         };
         assert!(matches!(
@@ -1660,18 +1676,29 @@ async fn send_response_stalled_on_window_survives_drop() {
                     .eos(),
             )
             .await;
-        client.recv_frame(frames::headers(1).response(200)).await;
-        client.recv_frame(frames::data(1, "hello")).await;
+        client
+            .recv_frame(frames::headers(1).response(200))
+            .await;
+        client
+            .recv_frame(frames::data(1, "hello"))
+            .await;
         stalled_tx.send(()).unwrap();
 
         // Dropping SendResponse while stalled must not emit RST_STREAM.
         client.ping_pong([1; 8]).await;
-        client.send_frame(frames::window_update(1, 5)).await;
-        client.recv_frame(frames::data(1, "world").eos()).await;
+        client
+            .send_frame(frames::window_update(1, 5))
+            .await;
+        client
+            .recv_frame(frames::data(1, "world").eos())
+            .await;
     };
 
     let srv = async move {
-        let mut s = ServerBuilder::new().handshake(mock).await.unwrap();
+        let mut s = ServerBuilder::new()
+            .handshake(mock)
+            .await
+            .unwrap();
         let (_req, mut resp) = s.accept().await.unwrap().unwrap();
         let rsp = Response::builder()
             .status(200)

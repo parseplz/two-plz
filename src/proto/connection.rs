@@ -622,9 +622,11 @@ where
             (Reason::NO_ERROR, Reason::NO_ERROR) => {
                 local_error.map_or(Ok(()), Err)
             }
-            (ours, Reason::NO_ERROR) => Err(local_error.unwrap_or_else(|| {
-                ProtoError::GoAway(Bytes::new(), ours, initiator)
-            })),
+            (ours, Reason::NO_ERROR) => {
+                Err(local_error.unwrap_or_else(|| {
+                    ProtoError::GoAway(Bytes::new(), ours, initiator)
+                }))
+            }
             // If both sides reported an error, give their
             // error back to the user. We assume our error
             // was a consequence of their error, and less

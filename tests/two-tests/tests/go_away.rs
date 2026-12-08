@@ -11,12 +11,9 @@ const REQUEST: &[u8] = &[
     0, 0, 0x10, 1, 5, 0, 0, 0, 1, 0x82, 0x87, 0x41, 0x8B, 0x9D, 0x29, 0xAC,
     0x4B, 0x8F, 0xA8, 0xE9, 0x19, 0x97, 0x21, 0xE9, 0x84,
 ];
-const INVALID_WINDOW_UPDATE: &[u8] = &[
-    0, 0, 4, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-];
-const PROTOCOL_ERROR_GO_AWAY: &[u8] = &[
-    0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-];
+const INVALID_WINDOW_UPDATE: &[u8] = &[0, 0, 4, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const PROTOCOL_ERROR_GO_AWAY: &[u8] =
+    &[0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
 
 fn go_away(last_stream_id: u32, reason: u32) -> Vec<u8> {
     let mut frame = vec![0, 0, 15, 7, 0, 0, 0, 0, 0];

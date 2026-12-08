@@ -915,8 +915,7 @@ impl Send {
                             );
                             self.try_assign_capacity(&mut stream);
                         }
-                        if stream.is_sending_trailer
-                            && header.is_end_stream()
+                        if stream.is_sending_trailer && header.is_end_stream()
                         {
                             stream.state.send_close();
                             stream.is_sending_trailer = false;

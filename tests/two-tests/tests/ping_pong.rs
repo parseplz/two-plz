@@ -180,7 +180,9 @@ async fn graceful_shutdown_ignores_mismatched_ping_ack() {
                     .eos(),
             )
             .await;
-        client.recv_frame(frames::go_away(2147483647)).await;
+        client
+            .recv_frame(frames::go_away(2147483647))
+            .await;
         client
             .recv_frame(frames::ping(frame::Ping::SHUTDOWN))
             .await;
@@ -189,7 +191,9 @@ async fn graceful_shutdown_ignores_mismatched_ping_ack() {
             .await;
 
         // Unsolicited ACK must not trigger final GOAWAY(1).
-        client.send_frame(frames::ping([9; 8]).pong()).await;
+        client
+            .send_frame(frames::ping([9; 8]).pong())
+            .await;
         client.ping_pong([1; 8]).await;
 
         // In-flight stream 3 still succeeds before SHUTDOWN ACK.
@@ -204,8 +208,12 @@ async fn graceful_shutdown_ignores_mismatched_ping_ack() {
         client
             .send_frame(frames::ping(frame::Ping::SHUTDOWN).pong())
             .await;
-        client.recv_frame(frames::go_away(3)).await;
-        client.send_frame(frames::data(3, "").eos()).await;
+        client
+            .recv_frame(frames::go_away(3))
+            .await;
+        client
+            .send_frame(frames::data(3, "").eos())
+            .await;
         client
             .recv_frame(frames::headers(3).response(200).eos())
             .await;
@@ -213,16 +221,21 @@ async fn graceful_shutdown_ignores_mismatched_ping_ack() {
     };
 
     let srv = async move {
-        let mut s = ServerBuilder::new().handshake(mock).await.unwrap();
+        let mut s = ServerBuilder::new()
+            .handshake(mock)
+            .await
+            .unwrap();
         let (req, mut resp) = s.next().await.unwrap().unwrap();
         assert_eq!(req.method(), &Method::GET);
 
         s.graceful_shutdown();
-        resp.send_response(build_test_response()).unwrap();
+        resp.send_response(build_test_response())
+            .unwrap();
 
         let (req, mut resp) = s.next().await.unwrap().unwrap();
         assert_eq!(req.method(), &Method::POST);
-        resp.send_response(build_test_response()).unwrap();
+        resp.send_response(build_test_response())
+            .unwrap();
 
         assert!(s.next().await.is_none());
     };

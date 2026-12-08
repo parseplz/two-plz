@@ -294,7 +294,10 @@ impl Recv {
         // event to buffer.
         if frame.payload().is_empty() && !is_eos {
             if size > 0
-                && stream.recv_flow.should_send_window_update().is_some()
+                && stream
+                    .recv_flow
+                    .should_send_window_update()
+                    .is_some()
             {
                 self.pending_window_updates.push(stream);
             }
@@ -332,7 +335,12 @@ impl Recv {
         }
 
         // if !is_eos, queue stream if window threshold is met
-        if !is_eos && stream.recv_flow.should_send_window_update().is_some() {
+        if !is_eos
+            && stream
+                .recv_flow
+                .should_send_window_update()
+                .is_some()
+        {
             self.pending_window_updates.push(stream);
         }
         trace!("to check wu| {:?}", stream.id);
@@ -684,7 +692,8 @@ impl Recv {
                                 .should_send_window_update()
                                 .is_some()
                         {
-                            self.pending_window_updates.push(&mut stream);
+                            self.pending_window_updates
+                                .push(&mut stream);
                         }
                         Ok::<_, Reason>(())
                     })

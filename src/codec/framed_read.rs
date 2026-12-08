@@ -154,7 +154,7 @@ impl FrameDecoder {
         // decaying, and the cap bounds what one huge block makes later ones
         // reserve.
         let len = len.min(MAX_FIELDS_HINT);
-        self.fields_hint = (self.fields_hint * 3 + len + 3) / 4;
+        self.fields_hint = (self.fields_hint * 3 + len).div_ceil(4)
     }
 
     fn set_max_frame_size(&mut self, val: usize) {
@@ -598,7 +598,8 @@ mod tests {
         for _ in 0..num_fields {
             payload.extend_from_slice(&[0x00, 0x01, b'x', 0x01, b'v']);
         }
-        let mut buf = BytesMut::with_capacity(frame::HEADER_LEN + payload.len());
+        let mut buf =
+            BytesMut::with_capacity(frame::HEADER_LEN + payload.len());
         let len = payload.len() as u32;
         buf.put_slice(&len.to_be_bytes()[1..]);
         buf.put_u8(0x01); // Kind::Headers
@@ -613,14 +614,18 @@ mod tests {
         let mut decoder = FrameDecoder::new(DEFAULT_MAX_FRAME_SIZE as usize);
         assert_eq!(decoder.fields_hint, 0);
 
-        let frame = decoder.decode(encoded_headers_frame(20)).unwrap();
+        let frame = decoder
+            .decode(encoded_headers_frame(20))
+            .unwrap();
         assert!(matches!(
             frame,
             Some(Frame::Headers(h)) if h.fields().iter().len() == 20
         ));
         assert_eq!(decoder.fields_hint, 5);
 
-        let frame = decoder.decode(encoded_headers_frame(200)).unwrap();
+        let frame = decoder
+            .decode(encoded_headers_frame(200))
+            .unwrap();
         assert!(matches!(
             frame,
             Some(Frame::Headers(h)) if h.fields().iter().len() == 200

@@ -2457,7 +2457,8 @@ async fn client_enforces_max_header_list_size_before_settings_ack() {
                 .disable_push(),
         )
         .await;
-        srv.recv_frame(frames::settings_ack()).await;
+        srv.recv_frame(frames::settings_ack())
+            .await;
         srv.recv_frame(
             frames::headers(1)
                 .request("GET", "https", "http2.akamai.com", "/")
@@ -2472,7 +2473,8 @@ async fn client_enforces_max_header_list_size_before_settings_ack() {
                 .field("x-too-big", "a".repeat(64)),
         )
         .await;
-        srv.recv_frame(frames::reset(1).protocol_error()).await;
+        srv.recv_frame(frames::reset(1).protocol_error())
+            .await;
     };
 
     let client_fut = async move {
@@ -2482,7 +2484,9 @@ async fn client_enforces_max_header_list_size_before_settings_ack() {
             .await
             .unwrap();
 
-        let resp_fut = client.send_request(build_test_request()).unwrap();
+        let resp_fut = client
+            .send_request(build_test_request())
+            .unwrap();
         let partial = conn.drive(resp_fut).await.unwrap_err();
         assert_eq!(partial.err().reason(), Some(Reason::PROTOCOL_ERROR));
     };
