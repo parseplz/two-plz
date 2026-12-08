@@ -39,6 +39,10 @@ impl FlowControl {
         self.window.increase_by(sz)
     }
 
+    pub fn set_capacity(&mut self, sz: WindowSize) {
+        self.capacity = Window(sz.min(MAX_WINDOW_SIZE) as i32);
+    }
+
     /// Check if should send WINDOW_UPDATE
     pub fn should_send_window_update(&self) -> Option<WindowSize> {
         if self.window >= self.capacity {

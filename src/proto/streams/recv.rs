@@ -136,13 +136,16 @@ impl Recv {
         } else {
             2
         };
+        let target_window = config
+            .initial_connection_window_size
+            .unwrap_or(DEFAULT_INITIAL_WINDOW_SIZE);
+        let mut flow = FlowControl::new(DEFAULT_INITIAL_WINDOW_SIZE);
+        flow.set_capacity(target_window);
+        let needs_initial_update = target_window > DEFAULT_INITIAL_WINDOW_SIZE;
+
         Recv {
             buffer: Buffer::new(),
-            flow: FlowControl::new(
-                config
-                    .initial_connection_window_size
-                    .unwrap_or(DEFAULT_INITIAL_WINDOW_SIZE),
-            ),
+            flow,
             init_stream_window_sz: DEFAULT_INITIAL_WINDOW_SIZE,
             last_processed_id: StreamId::ZERO,
             max_stream_id: StreamId::MAX,
@@ -153,7 +156,7 @@ impl Recv {
             reset_duration: config.reset_stream_duration,
             _is_push_enabled: false,
             is_extended_connect_protocol_enabled: false,
-            check_connection_window_update: false,
+            check_connection_window_update: needs_initial_update,
             check_stream_window_update: None,
             max_recv_buf_limit: config.max_recv_buffer_size,
         }

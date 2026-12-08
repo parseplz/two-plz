@@ -589,10 +589,18 @@ where
                 .expect("invalid RST_STREAM frame");
             self.pending_refusal = None;
         }
-        ready!(
-            self.streams
-                .poll_window_update(cx, &mut self.codec)
-        )?;
+        // A client returns from handshake before reading the server's
+        // initial SETTINGS. Don't let the initial WINDOW_UPDATE jump ahead
+        // of the SETTINGS ACK.
+        if matches!(
+            self.peer_preface_state,
+            PeerPrefaceState::ReceivedSettings
+        ) {
+            ready!(
+                self.streams
+                    .poll_window_update(cx, &mut self.codec)
+            )?;
+        }
         Poll::Ready(Ok(()))
     }
 
