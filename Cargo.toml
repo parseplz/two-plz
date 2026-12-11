@@ -13,8 +13,8 @@ fnv = "1.0.7"
 futures = { version = "0.3.31", default-features = false, features = ["std"] }
 futures-core = { version = "0.3.31", default-features = false }
 futures-sink = { version = "0.3.31", default-features = false }
-header-plz = "0.0.51"
-http-plz = "0.0.13"
+header-plz = "0.0.52"
+http-plz = "0.0.14"
 indexmap = { version = "2.2.6", features = ["std"] }
 slab = "0.4.11"
 thiserror = "2.0.17"

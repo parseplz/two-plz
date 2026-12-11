@@ -6,11 +6,11 @@ use header_plz::uri::Uri;
 use header_plz::uri::scheme::Scheme;
 use http_plz::Request;
 
+use header_plz::HeaderMap;
 use header_plz::Method;
 use header_plz::StatusCode;
 use header_plz::const_headers::*;
 use header_plz::message_head::header_map::Hmap;
-use header_plz::{Header, HeaderMap};
 
 use bytes::{Buf, BufMut, BytesMut};
 
@@ -89,7 +89,7 @@ pub struct Iter {
     pseudo: Option<Pseudo>,
 
     /// Header fields
-    fields: std::vec::IntoIter<Header>,
+    fields: <HeaderMap as IntoIterator>::IntoIter,
 }
 
 #[derive(Debug)]
@@ -1069,6 +1069,7 @@ mod test {
     use crate::frame;
     use crate::hpack::{Encoder, huffman};
     use bytes::Bytes;
+    use header_plz::Header;
 
     #[test]
     fn decoded_size_includes_all_fragments() {
@@ -1402,6 +1403,46 @@ mod test {
                 name: BytesStr::from(Bytes::from_static(b"X-Bad\xff")),
                 value: BytesStr::from(Bytes::from_static(b"val\xff")),
             }]
+        );
+    }
+
+    #[test]
+    fn encodes_and_decodes_skips_removed_headers() {
+        let mut fields = HeaderMap::new();
+        fields.insert("content-type", "application/json");
+        fields.insert("content-encoding", "gzip");
+        fields.insert("content-length", "229");
+        assert!(fields.remove_header_on_key("content-encoding"));
+
+        let hdrs = Headers::new(StreamId::ZERO, Pseudo::default(), fields);
+        let mut encoder = Encoder::default();
+        let encoded = hdrs
+            .header_block
+            .into_encoding(&mut encoder);
+
+        let mut decoder = hpack::Decoder::new(4096);
+        let mut decoded = Vec::new();
+        let mut hpack = encoded.hpack;
+        let mut cur = Cursor::new(&mut hpack);
+        decoder
+            .decode(&mut cur, |header| {
+                decoded.push(header);
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+
+        assert_eq!(
+            decoded,
+            vec![
+                hpack::Header::Field {
+                    name: BytesStr::from_static("content-type"),
+                    value: BytesStr::from_static("application/json"),
+                },
+                hpack::Header::Field {
+                    name: BytesStr::from_static("content-length"),
+                    value: BytesStr::from_static("229"),
+                },
+            ]
         );
     }
 }
